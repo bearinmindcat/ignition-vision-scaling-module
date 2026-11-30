@@ -28,11 +28,14 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import javax.swing.AbstractButton;
 import javax.swing.Icon;
+import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JRadioButton;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.border.Border;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
@@ -67,7 +70,7 @@ public final class FitText {
     static final double SHRUNK = 0.97;
     private static final float MIN_FONT = 2f;
     private static final float STEP = 0.25f;
-    private static final Color LINE = new Color(0xB4, 0xB9, 0xBE);
+    static final Color LINE = new Color(0xB4, 0xB9, 0xBE);
     /** Text drawn smaller than this (points) gets a tooltip showing it at a readable size ("Read tiny text"). */
     private static final float TINY = 7f;
     /** Labels and buttons don't shrink below this fraction of Vision's own font size; past it they end in "...". */
@@ -104,6 +107,10 @@ public final class FitText {
         boolean tip;             // the tooltip is ours ("Read tiny text")
         Border outer;            // a spinner's own frame, while a scaled one replaces it
         Border editor;           // a spinner's editor panel border, while it has none
+        Icon icon;               // a check box's or radio button's own icon (null: the look and feel's box)
+        Icon disabledIcon;       // ... and its own disabled icons
+        Icon disabledSelectedIcon;
+        boolean iconSaved;       // ... while a scaled one replaces them
         String key;              // width, height, text and font size last fitted
         String size;             // width, height and text of the last fit (loop breaker)
         long windowStart;        // loop breaker: same-size refits counted per second
@@ -224,8 +231,11 @@ public final class FitText {
             return;
         }
         String text = text(c);
-        if (!field && (text == null || text.isEmpty() || text.regionMatches(true, 0, "<html", 0, 5))) {
-            return;  // HTML wraps instead of ending in "..."; empty text has nothing to fit.
+        boolean box = c instanceof JCheckBox || c instanceof JRadioButton;
+        // HTML wraps instead of ending in "..."; empty text has nothing to fit (a check box's box still shrinks).
+        boolean textFit = field || !(text == null || text.isEmpty() || text.regionMatches(true, 0, "<html", 0, 5));
+        if (!textFit && !box) {
+            return;
         }
         if (SwingUtilities.getAncestorOfClass(FPMIWindow.class, c) == null) {
             return;
@@ -293,7 +303,7 @@ public final class FitText {
             if (scale >= SHRUNK) {
                 restore(c, lc, state);
             } else {
-                shrink(c, lc, state, field, text, w, h, bw, bh, design.getHeight());
+                shrink(c, lc, state, field, textFit, text, w, h, bw, bh, design.getHeight());
             }
             state.key = w + "x" + h + "|" + c.getFont().getSize2D() + "|" + text(c);
         } finally {
@@ -301,7 +311,7 @@ public final class FitText {
         }
     }
 
-    private static void shrink(JComponent c, FPMI_LC lc, State state, boolean field, String text, int w, int h,
+    private static void shrink(JComponent c, FPMI_LC lc, State state, boolean field, boolean textFit, String text, int w, int h,
                                double bw, double bh, double designHeight) {
         JComponent host = host(c);
         if (field) {
@@ -368,6 +378,45 @@ public final class FitText {
                 }
             }
         }
+        if (c instanceof JCheckBox || c instanceof JRadioButton) {
+            // The box (or circle) keeps its pixel size in Vision: in a small client it stays full size beside the
+            // shrunk text, or pushes the text out. It shrinks with the button: the look and feel's box is drawn by
+            // a hidden button of the same state (BoxIcon), a button's own icon through a scaled Graphics.
+            AbstractButton b = (AbstractButton) c;
+            if (!state.iconSaved) {
+                state.icon = b.getIcon();
+                state.disabledIcon = b.getDisabledIcon();
+                state.disabledSelectedIcon = b.getDisabledSelectedIcon();
+                state.iconSaved = true;
+            }
+            double sc = Math.min(1, bh / designHeight);
+            Icon now = b.getIcon();
+            Icon next = null;
+            if (state.icon == null) {
+                Icon placeholder = defaultIcon(b);
+                if (placeholder != null && !(now instanceof BoxIcon && Math.abs(((BoxIcon) now).scale - sc) < 0.01)) {
+                    int iw = placeholder.getIconWidth();
+                    int ih = placeholder.getIconHeight();
+                    if (placeholder instanceof javax.swing.plaf.synth.SynthIcon && b.getUI() instanceof javax.swing.plaf.synth.SynthUI) {
+                        javax.swing.plaf.synth.SynthContext context = ((javax.swing.plaf.synth.SynthUI) b.getUI()).getContext(b);
+                        iw = ((javax.swing.plaf.synth.SynthIcon) placeholder).getIconWidth(context);
+                        ih = ((javax.swing.plaf.synth.SynthIcon) placeholder).getIconHeight(context);
+                    }
+                    next = new BoxIcon(b instanceof JRadioButton, sc, iw, ih);
+                }
+            } else if (!(now instanceof ScaledIcon && ((ScaledIcon) now).base == state.icon && Math.abs(((ScaledIcon) now).scale - sc) < 0.01)) {
+                next = new ScaledIcon(state.icon, sc);
+            }
+            if (next != null) {
+                b.setIcon(next);
+                // The box shows its disabled look itself; a disabled icon made from it would grey it twice.
+                b.setDisabledIcon(state.icon == null ? next : (state.disabledIcon == null ? null : new ScaledIcon(state.disabledIcon, sc)));
+                b.setDisabledSelectedIcon(state.icon == null ? next : (state.disabledSelectedIcon == null ? null : new ScaledIcon(state.disabledSelectedIcon, sc)));
+            }
+        }
+        if (!textFit) {
+            return;
+        }
         // Vision's size before rounding: the smaller of the width and height ratios (FPMILayout.scaleFont).
         float size = (float) Math.max(MIN_FONT, Math.min(state.ratioX * bw, state.ratioY * bh));
         Insets in = host.getInsets();
@@ -430,6 +479,7 @@ public final class FitText {
             ((AbstractButton) c).setMargin(state.margin);
             state.margin = null;
         }
+        restoreIcon(c, state);
         tooltip(c, state, null);
         // Vision's own font for this size (what FPMILayout.scaleFont computes from the restored ratios): set it here,
         // since a layout pass that doesn't change the component's bounds may not reapply it (popups grown back).
@@ -444,6 +494,32 @@ public final class FitText {
             }
         }
         c.revalidate();
+    }
+
+    private static void restoreIcon(JComponent c, State state) {
+        if (state.iconSaved && c instanceof AbstractButton) {
+            AbstractButton b = (AbstractButton) c;
+            b.setIcon(state.icon);
+            b.setDisabledIcon(state.disabledIcon);
+            b.setDisabledSelectedIcon(state.disabledSelectedIcon);
+            state.icon = null;
+            state.disabledIcon = null;
+            state.disabledSelectedIcon = null;
+            state.iconSaved = false;
+        }
+    }
+
+    /** The look and feel's box for a check box or radio button (Synth keeps it in the button's style, not UIManager). */
+    private static Icon defaultIcon(AbstractButton b) {
+        String key = b instanceof JRadioButton ? "RadioButton.icon" : "CheckBox.icon";
+        if (b.getUI() instanceof javax.swing.plaf.synth.SynthUI) {
+            javax.swing.plaf.synth.SynthContext context = ((javax.swing.plaf.synth.SynthUI) b.getUI()).getContext(b);
+            Icon icon = context.getStyle().getIcon(context, key);
+            if (icon != null) {
+                return icon;
+            }
+        }
+        return UIManager.getIcon(key);
     }
 
     /** Shows the text in a large tooltip (or removes ours); a component's own tooltip is never replaced. */
@@ -551,7 +627,17 @@ public final class FitText {
             icon = ((AbstractButton) c).getIcon();
             gap = ((AbstractButton) c).getIconTextGap();
         }
-        return icon == null ? 0 : icon.getIconWidth() + gap;
+        if (icon == null && (c instanceof JCheckBox || c instanceof JRadioButton)) {
+            icon = defaultIcon((AbstractButton) c);
+        }
+        if (icon == null) {
+            return 0;
+        }
+        int iw = icon.getIconWidth();
+        if (icon instanceof javax.swing.plaf.synth.SynthIcon && c.getUI() instanceof javax.swing.plaf.synth.SynthUI) {
+            iw = ((javax.swing.plaf.synth.SynthIcon) icon).getIconWidth(((javax.swing.plaf.synth.SynthUI) c.getUI()).getContext(c));
+        }
+        return iw + gap;
     }
 
     /** Gives a component Vision's own font and border back and forgets it (its fix was turned off). */
@@ -568,8 +654,11 @@ public final class FitText {
         try {
             if (lc != null) {
                 restore(c, lc, state);
-            } else if (state.border != null) {
-                host(c).setBorder(state.border);
+            } else {
+                if (state.border != null) {
+                    host(c).setBorder(state.border);
+                }
+                restoreIcon(c, state);
             }
         } finally {
             applying = false;
