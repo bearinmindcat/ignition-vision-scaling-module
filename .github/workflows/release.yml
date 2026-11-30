@@ -2,7 +2,12 @@
 # and makes a draft GitHub release named after the tag, with generated notes: fill them in on
 # GitHub and publish the draft. It attaches:
 #
-#   Vision-Scaling-Fix.unsigned.modl   the module; the Gateway needs -Dignition.allowunsignedmodules=true
+#   Vision-Scaling-Fix.modl            the signed module, installs on any Gateway
+#   Vision-Scaling-Fix.unsigned.modl   the same module unsigned; the Gateway needs -Dignition.allowunsignedmodules=true
+#
+# Signing uses the repository secrets SIGNING_KEYSTORE (base64 PKCS#12 keystore), SIGNING_CERT
+# (base64 PKCS#7 certificate chain), SIGNING_KEYSTORE_PASSWORD, SIGNING_CERT_ALIAS and
+# SIGNING_CERT_PASSWORD. Without them (a fork, say) only the unsigned module is built.
 #
 # Ignition only reads numeric versions, so tags are vMAJOR.MINOR.PATCH with no suffix.
 #
@@ -29,6 +34,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEYSTORE != '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -51,22 +58,54 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Signing key
+        if: env.HAS_SIGNING_KEY == 'true'
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+          SIGNING_CERT: ${{ secrets.SIGNING_CERT }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_CERT_ALIAS: ${{ secrets.SIGNING_CERT_ALIAS }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir" ~/.gradle
+          printf '%s' "$SIGNING_KEYSTORE" | base64 -d > "$dir/keystore.p12"
+          printf '%s' "$SIGNING_CERT" | base64 -d > "$dir/cert.p7b"
+          {
+            echo "ignition.signing.keystoreFile=$dir/keystore.p12"
+            echo "ignition.signing.keystorePassword=$SIGNING_KEYSTORE_PASSWORD"
+            echo "ignition.signing.certFile=$dir/cert.p7b"
+            echo "ignition.signing.certAlias=$SIGNING_CERT_ALIAS"
+            echo "ignition.signing.certPassword=$SIGNING_CERT_PASSWORD"
+          } >> ~/.gradle/gradle.properties
+
       - run: ./gradlew build -Pversion="${{ steps.v.outputs.version }}"
+
+      - name: Check the signed module
+        if: env.HAS_SIGNING_KEY == 'true'
+        run: |
+          unzip -l build/Vision-Scaling-Fix.modl | grep -q signatures.properties
+          unzip -l build/Vision-Scaling-Fix.modl | grep -q certificates.p7b
 
       - name: Keep the module (dry run)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v7
         with:
-          name: Vision-Scaling-Fix-${{ steps.v.outputs.version }}-unsigned
-          path: build/Vision-Scaling-Fix.unsigned.modl
+          name: Vision-Scaling-Fix-${{ steps.v.outputs.version }}
+          path: build/*.modl
 
       - name: Draft the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >
-          gh release create "$GITHUB_REF_NAME"
-          build/Vision-Scaling-Fix.unsigned.modl
-          --draft
-          --title "$GITHUB_REF_NAME"
-          --generate-notes
+        run: |
+          files=(build/Vision-Scaling-Fix.unsigned.modl)
+          if [ -f build/Vision-Scaling-Fix.modl ]; then files+=(build/Vision-Scaling-Fix.modl); fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+            --draft \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing" ~/.gradle/gradle.properties

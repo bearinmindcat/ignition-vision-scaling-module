@@ -117,7 +117,7 @@ Needs JDK 17 or newer (JDK 25 is too new for Gradle 8.10). After changing the ve
 
 To sign the module, set `ignition.signing.keystoreFile`, `keystorePassword`, `certFile`, `certAlias` and `certPassword` in `~/.gradle/gradle.properties`. The build then also writes `build/Vision-Scaling-Fix.modl`.
 
-Releases: pushing a `vX.Y.Z` tag makes the Release workflow attach the unsigned module. To attach the signed one too, run `scripts/upload-signed.sh vX.Y.Z` on the PC that has the signing keystore (it needs the GitHub CLI signed in).
+Releases: pushing a `vX.Y.Z` tag makes the Release workflow build the module, sign it with the repository's signing secrets (`SIGNING_KEYSTORE`, `SIGNING_CERT`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_CERT_ALIAS`, `SIGNING_CERT_PASSWORD`) and attach both the signed and the unsigned module to a draft release. `scripts/upload-signed.sh vX.Y.Z` signs and attaches a release's module from a PC that has the keystore, for releases made before that.
 
 ## License
 
