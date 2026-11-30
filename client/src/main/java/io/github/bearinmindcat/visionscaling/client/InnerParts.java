@@ -4,7 +4,9 @@ import com.inductiveautomation.factorypmi.application.VisionDesktop;
 import com.inductiveautomation.factorypmi.application.components.AlarmStatusTable;
 import com.inductiveautomation.factorypmi.application.components.PMICommentsPanel2;
 import com.inductiveautomation.factorypmi.application.components.PMIDateRange;
+import com.inductiveautomation.factorypmi.application.components.PMIDateTimePopupSelector;
 import com.inductiveautomation.factorypmi.application.components.PMIEasyChart;
+import com.inductiveautomation.factorypmi.application.components.PMIMeter;
 import com.inductiveautomation.factorypmi.application.components.PMINStateButton;
 import com.inductiveautomation.factorypmi.application.components.PMITable;
 import com.inductiveautomation.factorypmi.application.components.VisionAdvancedTable;
@@ -100,6 +102,11 @@ final class InnerParts {
         // A realtime chart's controls ("Last n units", the pause button): their own preferred size (null if not
         // set), their natural size, and a button's icon.
         final Map<JComponent, Object[]> realtime = new WeakHashMap<>();
+        // The "Last n" spinner: its text follows the chart's font, but its frame (8 px in Ignition's look and feel)
+        // and arrow buttons keep their pixel size, so a shrunk spinner had no room left for the number.
+        final Map<javax.swing.JSpinner, SpinnerParts> spinners = new WeakHashMap<>();
+        // The units list's arrow button: its own preferred size (or null) and its natural one.
+        final Map<AbstractButton, java.awt.Dimension[]> comboArrows = new WeakHashMap<>();
     }
     private static boolean busy;
 
@@ -143,7 +150,7 @@ final class InnerParts {
     static boolean handles(JComponent c) {
         return c instanceof PMITabStrip || c instanceof AlarmStatusTable || c instanceof PMITable
                 || c instanceof VisionAdvancedTable || c instanceof PMIEasyChart || c instanceof PMICommentsPanel2
-                || c instanceof PMINStateButton;
+                || c instanceof PMINStateButton || c instanceof PMIMeter || c instanceof PMIDateTimePopupSelector;
     }
 
     /** How much smaller than its design size the component is drawn (at most 1). */
@@ -180,6 +187,10 @@ final class InnerParts {
                 notes((PMICommentsPanel2) c, s);
             } else if (c instanceof PMINStateButton) {
                 nstate((PMINStateButton) c, s);
+            } else if (c instanceof PMIMeter) {
+                meter((PMIMeter) c, s);
+            } else if (c instanceof PMIDateTimePopupSelector) {
+                dateBox((PMIDateTimePopupSelector) c, s);
             } else {
                 grid(c, s);
             }
@@ -361,6 +372,37 @@ final class InnerParts {
         t.revalidate();
     }
 
+    /** A spinner's own frame, editor and text field borders, and its arrow buttons' preferred sizes (own or null, natural). */
+    private static final class SpinnerParts {
+        javax.swing.border.Border outer;
+        javax.swing.border.Border editor;
+        javax.swing.border.Border field;
+        final Map<AbstractButton, java.awt.Dimension[]> arrows = new WeakHashMap<>();
+    }
+
+    private static void spinner(javax.swing.JSpinner sp, SpinnerParts parts, double s) {
+        JComponent editor = sp.getEditor();
+        JComponent field = editor instanceof javax.swing.JSpinner.DefaultEditor ? ((javax.swing.JSpinner.DefaultEditor) editor).getTextField() : null;
+        if (s >= 1) {
+            sp.setBorder(parts.outer);
+            editor.setBorder(parts.editor);
+            if (field != null) {
+                field.setBorder(parts.field);
+            }
+            parts.arrows.forEach((b, d) -> b.setPreferredSize(d[0]));
+        } else {
+            sp.setBorder(new javax.swing.border.LineBorder(FitText.LINE, 1));
+            editor.setBorder(new javax.swing.border.EmptyBorder(0, 0, 0, 0));
+            if (field != null) {
+                int pad = (int) Math.round(3 * s);
+                field.setBorder(new javax.swing.border.EmptyBorder(pad, pad + 1, pad, pad + 1));
+            }
+            parts.arrows.forEach((b, d) -> b.setPreferredSize(new java.awt.Dimension(Math.max(8, (int) Math.round(d[1].width * s)),
+                    Math.max(5, (int) Math.round(d[1].height * s)))));
+        }
+        sp.revalidate();
+    }
+
     private static void chart(PMIEasyChart c, double s) {
         ChartState st = charts.get(c);
         if (s == 1) {
@@ -386,6 +428,11 @@ final class InnerParts {
                         ((AbstractButton) part).setIcon((javax.swing.Icon) saved[2]);
                     }
                     part.revalidate();
+                });
+                st.spinners.forEach((sp, parts) -> spinner(sp, parts, 1));
+                st.comboArrows.forEach((b, d) -> {
+                    b.setPreferredSize(d[0]);
+                    b.revalidate();
                 });
                 c.revalidate();
             }
@@ -434,6 +481,23 @@ final class InnerParts {
                     state.sliderMin = part.getMinimumSize();
                     fresh[0] = true;
                 }
+            } else if (part instanceof javax.swing.JSpinner && realtimePanel != null && SwingUtilities.isDescendingFrom(part, realtimePanel)
+                    && !state.spinners.containsKey(part)) {
+                javax.swing.JSpinner sp = (javax.swing.JSpinner) part;
+                SpinnerParts parts = new SpinnerParts();
+                parts.outer = sp.getBorder();
+                parts.editor = sp.getEditor().getBorder();
+                if (sp.getEditor() instanceof javax.swing.JSpinner.DefaultEditor) {
+                    parts.field = ((javax.swing.JSpinner.DefaultEditor) sp.getEditor()).getTextField().getBorder();
+                }
+                for (java.awt.Component child : sp.getComponents()) {
+                    if (child instanceof AbstractButton) {
+                        AbstractButton b = (AbstractButton) child;
+                        parts.arrows.put(b, new java.awt.Dimension[] {b.isPreferredSizeSet() ? b.getPreferredSize() : null, b.getPreferredSize()});
+                    }
+                }
+                state.spinners.put(sp, parts);
+                fresh[0] = true;
             } else if ((part instanceof javax.swing.JComboBox || part instanceof AbstractButton)
                     && realtimePanel != null && SwingUtilities.isDescendingFrom(part, realtimePanel)
                     && SwingUtilities.getAncestorOfClass(javax.swing.JSpinner.class, part) == null
@@ -442,6 +506,14 @@ final class InnerParts {
                 javax.swing.Icon icon = part instanceof AbstractButton ? ((AbstractButton) part).getIcon() : null;
                 state.realtime.put(part, new Object[] {part.isPreferredSizeSet() ? part.getPreferredSize() : null,
                         part.getPreferredSize(), icon == null ? null : ScaledIcon.unwrap(icon)});
+                if (part instanceof javax.swing.JComboBox) {
+                    for (java.awt.Component child : part.getComponents()) {
+                        if (child instanceof AbstractButton) {
+                            AbstractButton b = (AbstractButton) child;
+                            state.comboArrows.put(b, new java.awt.Dimension[] {b.isPreferredSizeSet() ? b.getPreferredSize() : null, b.getPreferredSize()});
+                        }
+                    }
+                }
                 fresh[0] = true;
             }
         });
@@ -479,7 +551,14 @@ final class InnerParts {
             st.slider.revalidate();
         }
         // Realtime controls keep their pixel size in Vision (their text already follows the chart's font). The "Last"
-        // spinner is left alone: shrunk, its arrows kept their size and its number was cut to a dot.
+        // spinner sizes itself from its text once its frame and arrows are smaller (a size forced on it cut the
+        // number to a dot, since the arrows kept theirs).
+        st.spinners.forEach((sp, parts) -> spinner(sp, parts, s));
+        // The units list's arrow keeps its pixel size too, leaving "Minutes" no room ("Min..").
+        st.comboArrows.forEach((b, d) -> {
+            b.setPreferredSize(new java.awt.Dimension(Math.max(8, (int) Math.round(d[1].width * s)), Math.max(8, (int) Math.round(d[1].height * s))));
+            b.revalidate();
+        });
         st.realtime.forEach((part, saved) -> {
             java.awt.Dimension natural = (java.awt.Dimension) saved[1];
             part.setPreferredSize(new java.awt.Dimension(Math.max(12, (int) Math.round(natural.width * s)),
@@ -489,8 +568,8 @@ final class InnerParts {
             }
             part.revalidate();
         });
-        Debug.log("chart scale %.2f height %d: %d chart parts, slider %s, %d realtime controls", s, c.getHeight(), st.parts.size(),
-                keepSlider ? "kept" : "hidden", st.realtime.size());
+        Debug.log("chart scale %.2f height %d: %d chart parts, slider %s, %d realtime controls, %d spinners", s, c.getHeight(), st.parts.size(),
+                keepSlider ? "kept" : "hidden", st.realtime.size(), st.spinners.size());
         if (st.range != null) {
             // setPreferredSize doesn't invalidate: the panels around the date range kept their cached size.
             st.range.revalidate();
@@ -609,6 +688,106 @@ final class InnerParts {
             }
         }
         p.revalidate();
+    }
+
+    /**
+     * A Meter draws its dial with the component's size, but its numbers and value with fixed fonts (Label Font,
+     * Value Font), so in a small client the numbers run into each other. Per meter: its own two fonts.
+     */
+    private static final Map<PMIMeter, Font[]> meters = new WeakHashMap<>();
+
+    private static void meter(PMIMeter m, double s) {
+        Font[] own = meters.get(m);
+        if (s == 1) {
+            if (own != null) {
+                meters.remove(m);
+                m.setLabelFont(own[0]);
+                m.setValueFont(own[1]);
+            }
+            return;
+        }
+        if (own == null) {
+            own = new Font[] {m.getLabelFont(), m.getValueFont()};
+            meters.put(m, own);
+        }
+        Font label = own[0] == null ? null : scaled(own[0], s);
+        Font value = own[1] == null ? null : scaled(own[1], s);
+        if (label != null && (m.getLabelFont() == null || Math.abs(m.getLabelFont().getSize2D() - label.getSize2D()) > 0.01f)) {
+            m.setLabelFont(label);
+        }
+        if (value != null && (m.getValueFont() == null || Math.abs(m.getValueFont().getSize2D() - value.getSize2D()) > 0.01f)) {
+            m.setValueFont(value);
+        }
+    }
+
+    /**
+     * A Popup Calendar shows its date in a text field inside a frame; both keep the look and feel's border and margin,
+     * and the field its own font, so a small client cut the date to a line. The frame's insets shrink with it, the
+     * field keeps only side padding, and its font fits. Per component: the field's own border and font, the frame.
+     */
+    private static final Map<PMIDateTimePopupSelector, Object[]> dates = new WeakHashMap<>();
+
+    private static void dateBox(PMIDateTimePopupSelector d, double s) {
+        Object f = privateField(d, "display");
+        if (!(f instanceof javax.swing.JTextField)) {
+            return;
+        }
+        javax.swing.JTextField field = (javax.swing.JTextField) f;
+        Object[] own = dates.get(d);
+        if (s == 1) {
+            if (own != null) {
+                dates.remove(d);
+                field.setBorder((javax.swing.border.Border) own[0]);
+                // Vision's font for the component (it passes it on to the field), not the one seen first: the
+                // client may have started small, with that already shrunk.
+                field.setFont(d.getFont() != null ? d.getFont() : (Font) own[1]);
+                d.setBorder((javax.swing.border.Border) own[2]);
+                field.revalidate();
+                d.revalidate();
+            }
+            return;
+        }
+        if (own == null) {
+            own = new Object[] {field.getBorder(), field.getFont(), d.getBorder()};
+            dates.put(d, own);
+        }
+        // Its frame (the look and feel's, around the field and the button) keeps its insets too: same painting,
+        // insets that shrink with it.
+        javax.swing.border.Border frame = (javax.swing.border.Border) own[2];
+        if (frame != null) {
+            java.awt.Insets oi = frame.getBorderInsets(d);
+            java.awt.Insets si = new java.awt.Insets(Math.max(1, (int) Math.round(oi.top * s)), Math.max(1, (int) Math.round(oi.left * s)),
+                    Math.max(1, (int) Math.round(oi.bottom * s)), Math.max(1, (int) Math.round(oi.right * s)));
+            if (!(d.getBorder() instanceof FitText.ScaledBorder && ((FitText.ScaledBorder) d.getBorder()).insets.equals(si))) {
+                d.setBorder(new FitText.ScaledBorder(frame, si));
+            }
+        }
+        // The frame already draws the box, so the field only keeps some padding at the sides.
+        int pad = (int) Math.round(3 * s);
+        javax.swing.border.Border ours = new javax.swing.border.EmptyBorder(0, pad + 1, 0, pad + 1);
+        if (!(field.getBorder() instanceof javax.swing.border.EmptyBorder)
+                || !java.util.Objects.equals(field.getBorder().getBorderInsets(field), ours.getBorderInsets(field))) {
+            field.setBorder(ours);
+        }
+        d.doLayout();
+        // Vision's font for the component (already scaled with the window), shrunk until the line fits the field.
+        Font base = d.getFont() != null ? d.getFont() : scaled((Font) own[1], s);
+        java.awt.Insets in = field.getInsets();
+        int room = field.getHeight() - in.top - in.bottom;
+        float size = base.getSize2D();
+        while (size > 2 && room > 0) {
+            java.awt.FontMetrics fm = field.getFontMetrics(base.deriveFont(size));
+            if (fm.getAscent() + fm.getDescent() <= room + 1) {
+                break;
+            }
+            size -= 0.25f;
+        }
+        if (field.getFont() == null || Math.abs(field.getFont().getSize2D() - size) > 0.01f) {
+            field.setFont(base.deriveFont(size));
+        }
+        field.revalidate();
+        Debug.log("date box scale %.2f: box %dx%d frame %s field %dx%d room %d font %.2f", s, d.getWidth(), d.getHeight(),
+                frame == null ? "none" : frame.getBorderInsets(d), field.getWidth(), field.getHeight(), room, size);
     }
 
     private static Object privateField(Object target, String name) {
@@ -762,6 +941,12 @@ final class InnerParts {
         }
         for (PMINStateButton p : new ArrayList<>(nstates.keySet())) {
             nstate(p, 1);
+        }
+        for (PMIMeter m : new ArrayList<>(meters.keySet())) {
+            meter(m, 1);
+        }
+        for (PMIDateTimePopupSelector d : new ArrayList<>(dates.keySet())) {
+            dateBox(d, 1);
         }
     }
 }
