@@ -2,8 +2,10 @@ package io.github.bearinmindcat.visionscaling.client;
 
 import com.inductiveautomation.factorypmi.application.VisionDesktop;
 import com.inductiveautomation.factorypmi.application.components.AlarmStatusTable;
+import com.inductiveautomation.factorypmi.application.components.PMICommentsPanel2;
 import com.inductiveautomation.factorypmi.application.components.PMIDateRange;
 import com.inductiveautomation.factorypmi.application.components.PMIEasyChart;
+import com.inductiveautomation.factorypmi.application.components.PMINStateButton;
 import com.inductiveautomation.factorypmi.application.components.PMITable;
 import com.inductiveautomation.factorypmi.application.components.VisionAdvancedTable;
 import com.inductiveautomation.factorypmi.application.components.tabstrip.PMITabStrip;
@@ -39,6 +41,28 @@ final class InnerParts {
     private static final Map<AlarmStatusTable, TableState> tables = new WeakHashMap<>();
     private static final Map<JComponent, GridState> grids = new WeakHashMap<>();
     private static final Map<PMIEasyChart, ChartState> charts = new WeakHashMap<>();
+    private static final Map<PMICommentsPanel2, NotesState> notes = new WeakHashMap<>();
+    /**
+     * A Multi-State Button: a panel of plain buttons. Vision scales the panel's font and passes it on, but the
+     * buttons keep the look and feel's fixed padding, so short labels ("XTRACE") end in "..." in a small client.
+     * Per button: its own border while a scaled one replaces it.
+     */
+    private static final Map<PMINStateButton, Map<AbstractButton, javax.swing.border.Border>> nstates = new WeakHashMap<>();
+
+    /**
+     * A Comments Panel (an operator log). Vision scales its font and the panel passes it on to the notes, but its
+     * Add Note bar keeps its own font and icon, and the padding between notes is fixed pixels.
+     */
+    private static final class NotesState {
+        final int padding;
+        final Map<JComponent, Font> fonts = new WeakHashMap<>();
+        final Map<javax.swing.JLabel, javax.swing.Icon> icons = new WeakHashMap<>();
+        double scale = 1;
+
+        NotesState(int padding) {
+            this.padding = padding;
+        }
+    }
 
     /** A Table or Power Table: row height and header font (Vision's layout scales neither). */
     private static final class GridState {
@@ -72,6 +96,10 @@ final class InnerParts {
         boolean sliderPrefSet;
         java.awt.Dimension sliderMin;
         boolean sliderMinSet;
+        int height;              // the chart height the date range was last sized for
+        // A realtime chart's controls ("Last n units", the pause button): their own preferred size (null if not
+        // set), their natural size, and a button's icon.
+        final Map<JComponent, Object[]> realtime = new WeakHashMap<>();
     }
     private static boolean busy;
 
@@ -114,7 +142,8 @@ final class InnerParts {
 
     static boolean handles(JComponent c) {
         return c instanceof PMITabStrip || c instanceof AlarmStatusTable || c instanceof PMITable
-                || c instanceof VisionAdvancedTable || c instanceof PMIEasyChart;
+                || c instanceof VisionAdvancedTable || c instanceof PMIEasyChart || c instanceof PMICommentsPanel2
+                || c instanceof PMINStateButton;
     }
 
     /** How much smaller than its design size the component is drawn (at most 1). */
@@ -147,6 +176,10 @@ final class InnerParts {
                 table((AlarmStatusTable) c, s);
             } else if (c instanceof PMIEasyChart) {
                 chart((PMIEasyChart) c, s);
+            } else if (c instanceof PMICommentsPanel2) {
+                notes((PMICommentsPanel2) c, s);
+            } else if (c instanceof PMINStateButton) {
+                nstate((PMINStateButton) c, s);
             } else {
                 grid(c, s);
             }
@@ -347,6 +380,13 @@ final class InnerParts {
                 if (st.range != null) {
                     st.range.revalidate();
                 }
+                st.realtime.forEach((part, saved) -> {
+                    part.setPreferredSize((java.awt.Dimension) saved[0]);
+                    if (saved[2] != null) {
+                        ((AbstractButton) part).setIcon((javax.swing.Icon) saved[2]);
+                    }
+                    part.revalidate();
+                });
                 c.revalidate();
             }
             return;
@@ -373,6 +413,8 @@ final class InnerParts {
         // Vision scales the chart's own font with the window, and PMIEasyChart.setFont passes it on to the pen list and
         // the date range, so their text needs nothing here. Their sizes don't follow: the date range keeps its height.
         ChartState state = st;
+        Object rt = privateField(c, "rtPanel");
+        java.awt.Component realtimePanel = rt instanceof java.awt.Component ? (java.awt.Component) rt : null;
         ClientScale.walk(c, part -> {
             if (part instanceof PMIDateRange) {
                 if (state.range != part) {
@@ -392,13 +434,22 @@ final class InnerParts {
                     state.sliderMin = part.getMinimumSize();
                     fresh[0] = true;
                 }
+            } else if ((part instanceof javax.swing.JComboBox || part instanceof AbstractButton)
+                    && realtimePanel != null && SwingUtilities.isDescendingFrom(part, realtimePanel)
+                    && SwingUtilities.getAncestorOfClass(javax.swing.JSpinner.class, part) == null
+                    && SwingUtilities.getAncestorOfClass(javax.swing.JComboBox.class, part) == null
+                    && !state.realtime.containsKey(part)) {
+                javax.swing.Icon icon = part instanceof AbstractButton ? ((AbstractButton) part).getIcon() : null;
+                state.realtime.put(part, new Object[] {part.isPreferredSizeSet() ? part.getPreferredSize() : null,
+                        part.getPreferredSize(), icon == null ? null : ScaledIcon.unwrap(icon)});
+                fresh[0] = true;
             }
         });
-        if (!fresh[0] && Math.abs(st.scale - s) < 0.01) {
+        if (!fresh[0] && Math.abs(st.scale - s) < 0.01 && st.height == c.getHeight()) {
             return;
         }
-        Debug.log("chart scale %.2f: %d chart parts", s, st.parts.size());
         st.scale = s;
+        st.height = c.getHeight();
         for (Map.Entry<Object, Font[]> e : st.parts.entrySet()) {
             Font[] original = e.getValue();
             Font[] small = new Font[original.length];
@@ -407,25 +458,168 @@ final class InnerParts {
             }
             setFonts(e.getKey(), small);
         }
+        int sliderH = st.slider == null ? 0 : Math.max(14, (int) Math.round(st.sliderPref.height * s));
+        boolean keepSlider = false;
         if (st.range != null) {
-            // Its own layout gives the zoom bar (icons) its full height first; the panel is held to its scaled height
-            // so the plot keeps its share (the slider under the zoom bar gets what is left, often nothing).
-            int h = Math.max(24, (int) Math.round(st.rangePref.height * s));
+            // Its own layout gives the zoom bar (arrows, zoom icons) its full height first and the slider the rest.
+            // The slider stays while the plot still gets at least half the chart; past that the panel is held to its
+            // scaled height (zoom bar only), so a short chart keeps a plot.
+            int zoomBar = st.slider == null ? st.rangePref.height : Math.max(0, st.rangePref.height - st.sliderPref.height);
+            int withSlider = zoomBar + sliderH;
+            keepSlider = st.slider != null && withSlider <= c.getHeight() / 2;
+            int h = keepSlider ? withSlider : Math.max(24, (int) Math.round(st.rangePref.height * s));
             // Minimum too: when the chart is short of room its layout sizes the parts by their minimum.
             st.range.setPreferredSize(new java.awt.Dimension(st.rangePref.width, h));
             st.range.setMinimumSize(new java.awt.Dimension(Math.min(st.rangeMin.width, st.rangePref.width), Math.min(h, st.rangeMin.height)));
         }
         if (st.slider != null) {
-            int h = Math.max(10, (int) Math.round(st.sliderPref.height * s));
+            int h = keepSlider ? sliderH : Math.max(10, (int) Math.round(st.sliderPref.height * s));
             st.slider.setPreferredSize(new java.awt.Dimension(st.sliderPref.width, h));
             st.slider.setMinimumSize(new java.awt.Dimension(st.sliderMin.width, Math.min(h, st.sliderMin.height)));
             st.slider.revalidate();
         }
+        // Realtime controls keep their pixel size in Vision (their text already follows the chart's font). The "Last"
+        // spinner is left alone: shrunk, its arrows kept their size and its number was cut to a dot.
+        st.realtime.forEach((part, saved) -> {
+            java.awt.Dimension natural = (java.awt.Dimension) saved[1];
+            part.setPreferredSize(new java.awt.Dimension(Math.max(12, (int) Math.round(natural.width * s)),
+                    Math.max(10, (int) Math.round(natural.height * s))));
+            if (saved[2] != null) {
+                ((AbstractButton) part).setIcon(new ScaledIcon((javax.swing.Icon) saved[2], s));
+            }
+            part.revalidate();
+        });
+        Debug.log("chart scale %.2f height %d: %d chart parts, slider %s, %d realtime controls", s, c.getHeight(), st.parts.size(),
+                keepSlider ? "kept" : "hidden", st.realtime.size());
         if (st.range != null) {
             // setPreferredSize doesn't invalidate: the panels around the date range kept their cached size.
             st.range.revalidate();
         }
         c.revalidate();
+    }
+
+    private static void notes(PMICommentsPanel2 p, double s) {
+        NotesState st = notes.get(p);
+        if (s == 1) {
+            if (st != null) {
+                notes.remove(p);
+                st.fonts.forEach(JComponent::setFont);
+                st.icons.forEach(javax.swing.JLabel::setIcon);
+                if (p.getPadding() != st.padding) {
+                    p.setPadding(st.padding);
+                }
+                p.revalidate();
+            }
+            return;
+        }
+        boolean fresh = false;
+        if (st == null) {
+            st = new NotesState(p.getPadding());
+            notes.put(p, st);
+            fresh = true;
+        }
+        // The Add Note bar (collapsed) and the add panel (expanded): private fields of the panel.
+        for (String name : new String[] {"showAddPanel", "addPanel"}) {
+            Object root = privateField(p, name);
+            if (!(root instanceof JComponent)) {
+                continue;
+            }
+            java.util.List<JComponent> parts = new ArrayList<>();
+            parts.add((JComponent) root);
+            ClientScale.walk((JComponent) root, parts::add);
+            for (JComponent part : parts) {
+                if ((part instanceof javax.swing.JLabel || part instanceof AbstractButton || part instanceof javax.swing.text.JTextComponent)
+                        && part.getFont() != null && !st.fonts.containsKey(part)) {
+                    st.fonts.put(part, part.getFont());
+                    if (part instanceof javax.swing.JLabel && ((javax.swing.JLabel) part).getIcon() != null) {
+                        st.icons.put((javax.swing.JLabel) part, ScaledIcon.unwrap(((javax.swing.JLabel) part).getIcon()));
+                    }
+                    fresh = true;
+                }
+            }
+        }
+        // The notes keep the font they were built with, so neither the panel's box (its height can shrink far more
+        // than its width) nor its font says how small the bar should be. It follows the whole client, like the
+        // docked title bar and menus.
+        VisionDesktop desktop = (VisionDesktop) SwingUtilities.getAncestorOfClass(VisionDesktop.class, p);
+        double fs = desktop == null ? s : Math.min(1, ClientScale.scaleOf(desktop));
+        if (!fresh && Math.abs(st.scale - fs) < 0.01) {
+            return;
+        }
+        st.scale = fs;
+        st.fonts.forEach((part, font) -> part.setFont(scaled(font, fs)));
+        st.icons.forEach((label, icon) -> label.setIcon(new ScaledIcon(icon, fs)));
+        int pad = Math.max(1, (int) Math.round(st.padding * fs));
+        if (p.getPadding() != pad) {
+            p.setPadding(pad);
+        }
+        p.revalidate();
+        Debug.log("notes scale %.2f (box %.2f): %d parts, padding %d", fs, s, st.fonts.size(), pad);
+    }
+
+    private static void nstate(PMINStateButton p, double s) {
+        Map<AbstractButton, javax.swing.border.Border> borders = nstates.get(p);
+        if (s == 1) {
+            if (borders != null) {
+                nstates.remove(p);
+                borders.forEach((b, border) -> {
+                    b.setBorder(border);
+                    if (p.getFont() != null) {
+                        b.setFont(p.getFont());   // Vision's font for the panel, as it passes it on
+                    }
+                });
+                p.revalidate();
+            }
+            return;
+        }
+        if (borders == null) {
+            borders = new java.util.HashMap<>();
+            nstates.put(p, borders);
+        }
+        Font base = p.getFont();
+        for (java.awt.Component part : p.getComponents()) {
+            if (!(part instanceof AbstractButton) || base == null) {
+                continue;
+            }
+            AbstractButton b = (AbstractButton) part;
+            javax.swing.border.Border own = borders.computeIfAbsent(b, x -> b.getBorder() instanceof FitText.ScaledBorder
+                    ? ((FitText.ScaledBorder) b.getBorder()).inner : b.getBorder());
+            if (own != null) {
+                java.awt.Insets oi = own.getBorderInsets(b);
+                java.awt.Insets si = new java.awt.Insets(Math.max(1, (int) Math.round(oi.top * s)), Math.max(1, (int) Math.round(oi.left * s)),
+                        Math.max(1, (int) Math.round(oi.bottom * s)), Math.max(1, (int) Math.round(oi.right * s)));
+                if (!(b.getBorder() instanceof FitText.ScaledBorder && ((FitText.ScaledBorder) b.getBorder()).insets.equals(si))) {
+                    b.setBorder(new FitText.ScaledBorder(own, si));
+                }
+            }
+            // Text: from Vision's font for the panel, shrunk at most a quarter until it fits (then "..." as in Vision).
+            String text = b.getText();
+            if (text == null || text.isEmpty() || text.regionMatches(true, 0, "<html", 0, 5) || b.getWidth() <= 0) {
+                continue;
+            }
+            java.awt.Insets in = b.getInsets();
+            int room = b.getWidth() - in.left - in.right - (b.getIcon() == null ? 0 : b.getIcon().getIconWidth() + b.getIconTextGap());
+            float size = base.getSize2D();
+            float floor = size * 0.75f;
+            while (size > floor && FitText.textWidth(b, base.deriveFont(size), text) > room - 1) {
+                size -= 0.25f;
+            }
+            if (b.getFont() == null || Math.abs(b.getFont().getSize2D() - size) > 0.01f) {
+                b.setFont(base.deriveFont(size));
+            }
+        }
+        p.revalidate();
+    }
+
+    private static Object privateField(Object target, String name) {
+        try {
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.debug("{} has no field {}", target.getClass().getSimpleName(), name, e);
+            return null;
+        }
     }
 
     /** The chart's configured title or axis fonts (Vision's properties), else the part's own. */
@@ -562,6 +756,12 @@ final class InnerParts {
         }
         for (PMIEasyChart c : new ArrayList<>(charts.keySet())) {
             chart(c, 1);
+        }
+        for (PMICommentsPanel2 p : new ArrayList<>(notes.keySet())) {
+            notes(p, 1);
+        }
+        for (PMINStateButton p : new ArrayList<>(nstates.keySet())) {
+            nstate(p, 1);
         }
     }
 }
