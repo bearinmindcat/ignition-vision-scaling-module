@@ -382,7 +382,7 @@ public final class FitText {
         while (size > floor && !fits(host, base.deriveFont(size), text, room, widthRoom)) {
             size -= STEP;
         }
-        boolean cut = !field && text != null && c.getFontMetrics(base.deriveFont(size)).stringWidth(text) > widthRoom - 1;
+        boolean cut = !field && text != null && textWidth(c, base.deriveFont(size), text) > widthRoom - 1;
         // Off the half-point: Vision rounds ratio x bounds (Math.round) and compares it with the font's whole size
         // ((int) (size + 0.5)); right at x.5 float error could make the two disagree.
         float frac = size - (float) Math.floor(size);
@@ -509,7 +509,22 @@ public final class FitText {
             return false;
         }
         // One pixel to spare: Swing measures the text again with rounding and ends it in "..." when it doesn't fit.
-        return text == null || text.isEmpty() || fm.stringWidth(text) <= widthRoom - 1;
+        return text == null || text.isEmpty() || textWidth(c, font, text) <= widthRoom - 1;
+    }
+
+    private static final java.awt.font.FontRenderContext FRC_AA_FRACTIONAL = new java.awt.font.FontRenderContext(null, true, true);
+    private static final java.awt.font.FontRenderContext FRC_AA = new java.awt.font.FontRenderContext(null, true, false);
+
+    /**
+     * The text's width the way it may be drawn: whole-pixel advances (the component's metrics), and antialiased with
+     * fractional metrics, as Vision paints. At a few points the fractional width runs a pixel wider ("MGD" at 4.5 pt:
+     * 10 px measured, 11.1 px drawn in an 11 px label, which Swing then cut to "M...").
+     */
+    static double textWidth(JComponent c, Font font, String text) {
+        double w = c.getFontMetrics(font).stringWidth(text);
+        w = Math.max(w, Math.ceil(font.getStringBounds(text, FRC_AA_FRACTIONAL).getWidth()));
+        w = Math.max(w, Math.ceil(font.getStringBounds(text, FRC_AA).getWidth()));
+        return w;
     }
 
     private static String text(JComponent c) {
