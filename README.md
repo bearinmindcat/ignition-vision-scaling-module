@@ -56,7 +56,7 @@ Smaller causes:
 
 Each fix has its own check box in the settings window (**Ctrl+Period** in a client), all on by default, under a master switch.
 
-<img src="docs/settings.png" alt="The Vision Scaling Fix settings window: a Turn on Vision Scaling Fix switch; under Text, value boxes, labels, buttons, tables, charts and tabs, and read tiny text; under Small windows, title bar and menus, header bars and bottom tabs, popups, and a Smallest size choice set to Any size" width="480">
+<img src="docs/settings.png" alt="The Vision Scaling Fix settings window: a Turn on Vision Scaling Fix switch; under Text, value boxes, labels, buttons, tables, charts and tabs, and read tiny text; under Small windows, title bar and menus, header bars and bottom tabs, popups, and a Smallest size choice set to Any size, and a Screen position choice set to Centered (Vision)" width="480">
 
 **Text.** After Vision lays a window out, each component drawn below 97 % of its design height gets:
 
@@ -72,6 +72,11 @@ Each fix has its own check box in the settings window (**Ctrl+Period** in a clie
 - **Header bars and bottom tabs:** components anchored to an edge keep their pixel size in Vision and overlap the shrinking rest. The module lays them out as relative components (their layout flags) while the client is small.
 - **Popups:** a popup bigger than the visible part of the window shrinks to fit it, centered, and gets its own size back when the window grows. Without this, Vision grows its desktop around the popup and adds scroll bars. A popup the operator has moved stays where they put it (only nudged back into view).
 - **Smallest size:** Vision doesn't lay its screens out smaller than the project's Minimum Size (Project Properties → Vision → User Interface, 800x600 by default), and scrolls below that. **Any size** lowers that limit to 100x100, so the whole screen always stays in view. **Half the screen** keeps shrinking to half the screen and scrolls below that, so text stays readable. **The project's minimum** keeps Vision's own limit.
+- **Screen position:** in a window of another shape than the screen (tall and narrow like a phone held upright, or short and wide like half a monitor), Vision fits the screen into the largest box with the screen's own proportions and centers it, with blank space on both sides. **Top left** puts the screen, and a menu docked beside it, at the top left, so all the free space is on one side. **Stretch to fill** stretches the screen to the whole window: shapes get taller or wider, text isn't stretched. Only the screen's own top-level parts move; panels inside keep their layout. **Centered** (Vision's own) is the default.
+
+<img src="docs/position.png" alt="The demo dashboard in a tall, narrow window three times: Centered, a band in the middle with blank space above and below; Top left, the same band right under the menu bar with the blank space below; Stretch to fill, the cards stretched to the whole window" width="100%">
+
+<img src="docs/position-wide.png" alt="The demo dashboard in a short, wide window three times: Centered, in the middle with blank space left and right; Top left, at the left with the blank space on the right; Stretch to fill, the cards stretched across the whole width" width="100%">
 
 A maximized client is never changed by the small-window fixes, and components back at (nearly) their design size get Vision's own border, font and layout back. Nothing is saved to the project, and uninstalling the module puts everything back in open clients right away.
 
@@ -79,7 +84,7 @@ Vision re-applies its own rounded font on every layout pass whenever the rounded
 
 ## What it doesn't fix
 
-- **Proportions:** Vision keeps a screen's proportions, so in a tall, narrow window the screen comes out small with blank space above and below. Changing that would stretch or squash the graphics: Vision uses the same layout flags for where a panel goes and how its contents are laid out, and in testing, changing them pulled the contents out of their panels.
+- **Proportions, by default:** with **Screen position** at Centered, Vision keeps a screen's proportions, so in a tall, narrow window it comes out small with blank space above and below. Top left moves that space to one side and Stretch fills it, but panels inside a screen keep their own proportions: they use the same layout flags for where a panel goes and how its contents are laid out, and in testing, changing them pulled the contents out of their panels.
 - **Very small windows:** a 1920-wide screen in a quarter of a monitor has text 4 to 6 px tall, too small to read in any program. Use **Read tiny text**, or **Smallest size: Half the screen**.
 - **Long labels:** a label whose text needs more than a 25 % smaller font to fit still ends in "..." (the whole text shows on hover).
 - **Easy Chart controls:** in a short chart the date range shows only its zoom bar (arrows and zoom buttons still move the range); the long slider under it is hidden so the plot keeps its room.
@@ -118,6 +123,7 @@ An administrator can set a fix for every user of one PC with a Java system prope
 | `-Dvisionscaling.popups=false` | popups |
 | `-Dvisionscaling.minSize=half` | smallest size: half the screen (or a size such as `640x480`; `off` keeps the project's minimum) |
 | `-Dvisionscaling.noScrollBars=false` | smallest size: the project's minimum |
+| `-Dvisionscaling.position=top` | screen position: top left (`stretch` stretches to fill, `center` is Vision's own) |
 | `-Dvisionscaling.debug=true` | writes a trace to `visionscaling-debug.txt` in the temp folder |
 
 ## Building
