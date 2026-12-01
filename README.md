@@ -12,7 +12,7 @@ Without it, value boxes cut their numbers off: only a thin slice through the mid
 <p align="center">
   <img src="docs/demo.gif" alt="The same dashboard card in two Vision clients while their windows shrink from full screen to 560 x 360 px: with the module off, the Wet Well Level, Flow and Pump 1 Speed values lose their top and bottom until only dashes are left; with it on they stay whole" width="100%">
   <br>
-  <sub>Two Vision clients on Ignition 8.1.35 showing the same demo window while both shrink from full screen to 560 x 360 px. Left: module turned off. Right: module on. The card is enlarged so you can see the pixels.</sub>
+  <sub>Two Vision clients on Ignition 8.1.35 showing the same demo window while both shrink from full screen to 560 x 360 px. Left: module turned off. Right: module on. The card is enlarged so you can see the pixels. The <a href="docs/demo.mp4">video</a> (MP4, 0:41) shows both whole windows shrinking side by side at full resolution.</sub>
 </p>
 
 Forum thread with the same problem: [Layout on numeric text field versus numeric label](https://forum.inductiveautomation.com/t/layout-on-numeric-text-field-versus-numeric-label/80923). The workarounds there (taller fields, or turning Scale Font off and adding a resize script to every field) mean editing every component; this module does it for every window, with nothing to change in the project.
@@ -26,6 +26,12 @@ The demo window (a made-up plant dashboard designed at 1920 x 1080, with value b
 <img src="docs/quarter.png" alt="A quarter of the screen: with the module off, the values are chopped and only part of the dashboard shows behind scroll bars; with it on, the whole dashboard fits with every value whole" width="100%">
 
 <img src="docs/closeup.png" alt="The first card enlarged at half and at a quarter of the screen: off, the boxes show 9.62, 4.318 and 61.5 cut down to dashes; on, they read 9.62, 4.318 and 61.5" width="100%">
+
+The demo's other two windows, with tables and the less common components:
+
+<img src="docs/tables.png" alt="A quarter of the screen, Tables window: with the module off, the Power Table and Table keep full-size headers and rows, so only the first row or two show behind scroll bars; with it on, both tables shrink with the window and show all their rows" width="100%">
+
+<img src="docs/parts.png" alt="A quarter of the screen, Parts window: with the module off, the meter is cut off at the edge with its numbers crowding the needle, the date box shows only a slice of its text, and the check boxes are below the visible area behind scroll bars; with it on, the realtime chart controls, tree, meter, slider, digital display, date and check boxes all fit and read whole" width="100%">
 
 ## Why Vision cuts things off
 
@@ -44,7 +50,7 @@ Smaller causes:
 
 Each fix has its own check box in the settings window (**Ctrl+Period** in a client), all on by default, under a master switch.
 
-<img src="docs/settings.png" alt="The Vision Scaling Fix settings window: a Turn on Vision Scaling Fix switch; under Text, value boxes, labels, buttons, tables and tabs, and read tiny text; under Small windows, title bar and menus, header bars and bottom tabs, popups, and a Smallest size choice set to Any size" width="480">
+<img src="docs/settings.png" alt="The Vision Scaling Fix settings window: a Turn on Vision Scaling Fix switch; under Text, value boxes, labels, buttons, tables, charts and tabs, and read tiny text; under Small windows, title bar and menus, header bars and bottom tabs, popups, and a Smallest size choice set to Any size" width="480">
 
 **Text.** After Vision lays a window out, each component drawn below 97 % of its design height gets:
 
