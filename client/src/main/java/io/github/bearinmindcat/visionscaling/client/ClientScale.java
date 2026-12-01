@@ -50,6 +50,8 @@ final class ClientScale {
     private static final Map<FPMIWindow, Integer> designThickness = new WeakHashMap<>();
     /** Anchored component -> its original flags and font ratios, while it is laid out as relative. */
     private static final Map<JComponent, Saved> saved = new WeakHashMap<>();
+    /** A screen's top-level component -> its own aspect-ratio flags, while the screen position isn't Vision's. */
+    private static final Map<JComponent, Integer> savedAr = new WeakHashMap<>();
     private static boolean busy;
 
     private static final class Saved {
@@ -126,6 +128,7 @@ final class ClientScale {
             boolean docks = small && Settings.on(Settings.Fix.DOCKS);
             boolean anchored = small && Settings.on(Settings.Fix.ANCHORED);
             boolean popups = small && Settings.on(Settings.Fix.POPUPS);
+            Settings.Position position = Settings.position();
             Rectangle area = freeArea(desktop);
             boolean changed = false;
             for (JInternalFrame f : desktop.getAllFrames()) {
@@ -134,7 +137,11 @@ final class ClientScale {
                 }
                 FPMIWindow win = (FPMIWindow) f;
                 changed |= dock(win, docks ? s : 1);
-                changed |= anchors(win, anchored);
+                // A screen moved or stretched as one picture: its anchored parts go with it. Docked windows too (a
+                // menu docked at the side of a tall window goes to the top, like the screen beside it).
+                boolean moved = position != Settings.Position.CENTER;
+                changed |= anchors(win, anchored || moved);
+                changed |= position(win, moved ? position : Settings.Position.CENTER);
                 changed |= popup(win, area, popups);
                 if (win.getRootContainer() != null) {
                     walk(win.getRootContainer(), c -> {
@@ -226,6 +233,55 @@ final class ClientScale {
             root.repaint();
         }
         return changed[0];
+    }
+
+    /**
+     * Where a window's screen goes when the window's shape isn't the screen's. Vision fits the screen into the
+     * largest box of its own proportions and centers that box; each relative component of the root container picks
+     * its box with its aspect-ratio flags (leading = top or left, off = the whole window, stretched). Only the root's
+     * own components change: nested containers place their contents with the same flags, and changing those there
+     * pulls the contents out of their panels.
+     */
+    private static boolean position(FPMIWindow win, Settings.Position position) {
+        Container root = win.getRootContainer();
+        if (root == null) {
+            return false;
+        }
+        int want = position == Settings.Position.TOP_LEFT ? FPMILayout.AR_LEADING
+                : position == Settings.Position.STRETCH ? FPMILayout.AR_OFF : -1;
+        boolean changed = false;
+        for (Component child : root.getComponents()) {
+            if (!(child instanceof JComponent)) {
+                continue;
+            }
+            JComponent c = (JComponent) child;
+            FPMI_LC lc = FitText.constraints(c);
+            if (lc == null || lc.getFlags() == null) {
+                continue;
+            }
+            int flags = lc.getFlags();
+            Integer own = savedAr.get(c);
+            int target = flags;
+            if (want >= 0) {
+                if (own == null) {
+                    savedAr.put(c, flags & AR_MASK);
+                }
+                target = (flags & ~AR_MASK) | want;
+            } else if (own != null) {
+                savedAr.remove(c);
+                target = (flags & ~AR_MASK) | own;
+            }
+            if (target != flags) {
+                lc.setFlags(target);
+                invalidate(c);
+                changed = true;
+            }
+        }
+        if (changed) {
+            root.revalidate();
+            root.repaint();
+        }
+        return changed;
     }
 
     private static void invalidate(JComponent c) {
@@ -339,6 +395,14 @@ final class ClientScale {
             }
         }
         saved.clear();
+        for (Map.Entry<JComponent, Integer> e : new ArrayList<>(savedAr.entrySet())) {
+            FPMI_LC lc = FitText.constraints(e.getKey());
+            if (lc != null && lc.getFlags() != null) {
+                lc.setFlags((lc.getFlags() & ~AR_MASK) | e.getValue());
+                invalidate(e.getKey());
+            }
+        }
+        savedAr.clear();
         designThickness.clear();
         for (Map.Entry<FPMIWindow, Dimension> e : new ArrayList<>(popupApplied.entrySet())) {
             Dimension own = popupSize.get(e.getKey());

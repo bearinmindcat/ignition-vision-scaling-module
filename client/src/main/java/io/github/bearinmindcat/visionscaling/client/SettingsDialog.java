@@ -79,11 +79,21 @@ final class SettingsDialog {
         dependents.add(limit);
         rows.pair(new JLabel("Smallest size"), limit);
 
+        JComboBox<Settings.Position> position = new JComboBox<>(Settings.Position.values());
+        position.setSelectedItem(Settings.savedPosition());
+        position.addActionListener(e -> Settings.setPosition((Settings.Position) position.getSelectedItem()));
+        if (Settings.positionLocked()) {
+            position.setToolTipText("Set on this PC by -Dvisionscaling.position=" + System.getProperty("visionscaling.position"));
+        }
+        dependents.add(position);
+        rows.pair(new JLabel("Screen position"), position);
+        rows.full(hint("Where the screen goes in a window of another shape. Stretch changes its proportions."));
+
 
         Runnable greyOut = () -> {
             boolean on = master.isSelected();
             for (JComponent c : dependents) {
-                boolean locked = c == limit ? Settings.limitLocked()
+                boolean locked = c == limit ? Settings.limitLocked() : c == position ? Settings.positionLocked()
                         : c instanceof JCheckBox && Settings.locked(fixOf((JCheckBox) c, boxes));
                 c.setEnabled(on && !locked);
             }
@@ -100,6 +110,7 @@ final class SettingsDialog {
             Settings.resetToDefaults();
             boxes.forEach((fix, b) -> b.setSelected(Settings.saved(fix)));
             limit.setSelectedItem(Settings.limit());
+            position.setSelectedItem(Settings.savedPosition());
             greyOut.run();
         });
         JButton close = new JButton("Close");

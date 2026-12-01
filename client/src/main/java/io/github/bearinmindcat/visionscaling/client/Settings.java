@@ -64,6 +64,26 @@ final class Settings {
         }
     }
 
+    /** Where a screen goes in a window of another shape (tall and narrow, or short and wide). Vision centers it. */
+    enum Position {
+        CENTER("Centered (Vision)", "center"),
+        TOP_LEFT("Top left", "top"),
+        STRETCH("Stretch to fill", "stretch");
+
+        final String label;
+        final String key;
+
+        Position(String label, String key) {
+            this.label = label;
+            this.key = key;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
     private static final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
     private Settings() {
@@ -122,6 +142,7 @@ final class Settings {
                 prefs().remove(f.key);
             }
             prefs().remove("minSize");
+            prefs().remove("position");
         } catch (RuntimeException e) {
             LOG.warn("Could not reset the settings", e);
         }
@@ -187,6 +208,46 @@ final class Settings {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    // Screen position ---------------------------------------------------------------------------------------------
+
+    static boolean positionLocked() {
+        return System.getProperty("visionscaling.position") != null;
+    }
+
+    /** The chosen position; Vision's own (centered) while the master switch is off. */
+    static Position position() {
+        if (!saved(Fix.ENABLED)) {
+            return Position.CENTER;
+        }
+        return savedPosition();
+    }
+
+    static Position savedPosition() {
+        String v = System.getProperty("visionscaling.position");
+        if (v == null) {
+            try {
+                v = prefs().get("position", Position.CENTER.key);
+            } catch (RuntimeException e) {
+                v = Position.CENTER.key;
+            }
+        }
+        for (Position p : Position.values()) {
+            if (p.key.equalsIgnoreCase(v.trim())) {
+                return p;
+            }
+        }
+        return Position.CENTER;
+    }
+
+    static void setPosition(Position p) {
+        try {
+            prefs().put("position", p.key);
+        } catch (RuntimeException e) {
+            LOG.warn("Could not save the screen position", e);
+        }
+        changed();
     }
 
     static void addListener(Runnable r) {
