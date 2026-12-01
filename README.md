@@ -10,6 +10,12 @@ Keeps numbers and labels readable when a Vision client window is smaller than it
 Without it, value boxes cut their numbers off: only a thin slice through the middle of the digits shows, so they read as dots and dashes, and labels end in "..." even when there is room. Below 800x600 the client also stops shrinking and adds scroll bars, docked title bars and menus keep their full size, and popups get cut off. With it, the same boxes show the whole number, a little smaller, and the whole client shrinks evenly, like a picture. At full size nothing changes.
 
 <p align="center">
+  <img src="docs/toggle.gif" alt="One Vision client at half the screen, with the module's settings window above an enlarged dashboard card: with Turn on Vision Scaling Fix unticked, the Wet Well Level, Flow and Pump 1 Speed boxes show only slivers of their digits; ticked, the same boxes read 9.62, 4.318 and 61.5; then off and on once more" width="760">
+  <br>
+  <sub>The problem and the fix in one client at half the screen (960 x 1140): with the module turned off in its settings window (Ctrl+Period), Vision cuts the values off; turned on, the same boxes show the whole number. The card is enlarged. <a href="docs/toggle.mp4">Video</a> of the whole window (MP4, 0:17).</sub>
+</p>
+
+<p align="center">
   <img src="docs/demo.gif" alt="The same dashboard card in two Vision clients while their windows shrink from full screen to 560 x 360 px: with the module off, the Wet Well Level, Flow and Pump 1 Speed values lose their top and bottom until only dashes are left; with it on they stay whole" width="100%">
   <br>
   <sub>Two Vision clients on Ignition 8.1.35 showing the same demo window while both shrink from full screen to 560 x 360 px. Left: module turned off. Right: module on. The card is enlarged so you can see the pixels. The <a href="docs/demo.mp4">video</a> (MP4, 0:41) shows both whole windows shrinking side by side at full resolution.</sub>
