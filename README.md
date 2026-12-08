@@ -7,7 +7,7 @@
 
 Keeps numbers and labels readable when a Vision client window is smaller than its screens were designed for: half the screen (side by side or top and bottom), a quarter, a phone over Remote Desktop, or a PC at 125 % display scaling.
 
-Without it, value boxes cut their numbers off: only a thin slice through the middle of the digits shows, so they read as dots and dashes, and labels end in "..." even when there is room. Below 800x600 the client also stops shrinking and adds scroll bars, docked title bars and menus keep their full size, and popups get cut off. With it, the same boxes show the whole number, a little smaller, and the whole client shrinks evenly, like a picture. At full size nothing changes.
+Without it, value boxes cut their numbers off: only a thin slice through the middle of the digits shows, so they read as dots and dashes, and labels end in "..." even when there is room. Below 800x600 the client also stops shrinking and adds scroll bars, docked title bars and menus keep their full size, and popups get cut off. With it, the same boxes show the whole number, a little smaller, and the whole client shrinks evenly, like a picture. At full size nothing changes, unless the project was built for a bigger screen than the client has (see **Screens bigger than the monitor**).
 
 <p align="center">
   <img src="docs/toggle.gif" alt="One Vision client at half the screen, with the module's settings window above an enlarged dashboard card: with Turn on Vision Scaling Fix unticked, the Wet Well Level, Flow and Pump 1 Speed boxes show only slivers of their digits; ticked, the same boxes read 9.62, 4.318 and 61.5; then off and on once more" width="760">
@@ -71,6 +71,7 @@ Each fix has its own check box in the settings window (**Ctrl+Period** in a clie
 - **Title bar and menus:** a window docked at an edge keeps its pixel size in Vision, so in a small window it takes most of the space. The module scales each docked window's thickness by how much smaller than full screen the client is. Vision's dock layout uses each docked window's current width or height.
 - **Header bars and bottom tabs:** components anchored to an edge keep their pixel size in Vision and overlap the shrinking rest. The module lays them out as relative components (their layout flags) while the client is small.
 - **Popups:** a popup bigger than the visible part of the window shrinks to fit it, centered, and gets its own size back when the window grows. Without this, Vision grows its desktop around the popup and adds scroll bars. A popup the operator has moved stays where they put it (only nudged back into view).
+- **Screens bigger than the monitor:** a project built for 1920 x 1080 on a monitor with less room (1920 x 1200 at 125 % Windows scaling gives a full-screen client 1536 x 960) is drawn shrunk even at full screen, and the same problems show there: a title bar built 1920 wide runs off the right edge (its last buttons out of reach), anchored parts keep their full size and land on the graphics that shrink, and a side menu's last tabs are cut off. With this on (the default), a screen Vision draws smaller than its design size gets its anchored parts laid out as relative ones, a docked window shrinks by how much it is squeezed (a title bar to the client's width; a side menu that fits keeps its size), and a squeezed side menu's tabs shrink until they fit. Other screens' tables and tabs keep Vision's look at full screen.
 - **Smallest size:** Vision doesn't lay its screens out smaller than the project's Minimum Size (Project Properties → Vision → User Interface, 800x600 by default), and scrolls below that. **Any size** lowers that limit to 100x100, so the whole screen always stays in view. **Half the screen** keeps shrinking to half the screen and scrolls below that, so text stays readable. **The project's minimum** keeps Vision's own limit.
 - **Screen position:** in a window of another shape than the screen (tall and narrow like a phone held upright, or short and wide like half a monitor), Vision fits the screen into the largest box with the screen's own proportions and centers it, with blank space on both sides. **Top left** puts the screen, and a menu docked beside it, at the top left, so all the free space is on one side. **Stretch to fill** stretches the screen to the whole window: shapes get taller or wider, text isn't stretched. Only the screen's own top-level parts move; panels inside keep their layout. **Centered** (Vision's own) is the default.
 
@@ -78,7 +79,7 @@ Each fix has its own check box in the settings window (**Ctrl+Period** in a clie
 
 <img src="docs/position-wide.png" alt="The demo dashboard in a short, wide window three times: Centered, in the middle with blank space left and right; Top left, at the left with the blank space on the right; Stretch to fill, the cards stretched across the whole width" width="100%">
 
-A maximized client is never changed by the small-window fixes, and components back at (nearly) their design size get Vision's own border, font and layout back. Nothing is saved to the project, and uninstalling the module puts everything back in open clients right away.
+A maximized client is never changed by the small-window fixes (only by **Screens bigger than the monitor**, when it applies), and components back at (nearly) their design size get Vision's own border, font and layout back. Nothing is saved to the project, and uninstalling the module puts everything back in open clients right away.
 
 Vision re-applies its own rounded font on every layout pass whenever the rounded size differs from the component's current one. So the module also writes its size into the component's layout font ratios: Vision's next pass arrives at the same size and leaves the font alone, instead of the two undoing each other. If something keeps changing a component back at the same size (more than 5 times a second), the module leaves it alone for 5 seconds, then tries again.
 
@@ -121,6 +122,7 @@ An administrator can set a fix for every user of one PC with a Java system prope
 | `-Dvisionscaling.docks=false` | title bar and menus |
 | `-Dvisionscaling.anchored=false` | header bars and bottom tabs |
 | `-Dvisionscaling.popups=false` | popups |
+| `-Dvisionscaling.bigScreens=false` | screens bigger than the monitor |
 | `-Dvisionscaling.minSize=half` | smallest size: half the screen (or a size such as `640x480`; `off` keeps the project's minimum) |
 | `-Dvisionscaling.noScrollBars=false` | smallest size: the project's minimum |
 | `-Dvisionscaling.position=top` | screen position: top left (`stretch` stretches to fill, `center` is Vision's own) |
