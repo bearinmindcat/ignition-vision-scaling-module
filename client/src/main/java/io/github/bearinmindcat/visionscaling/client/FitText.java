@@ -438,7 +438,7 @@ public final class FitText {
         if (frac > 0.48f && frac < 0.52f) {
             size -= 0.03f;
         }
-        Debug.log("fit %s '%s' %dx%d insets %s room %d widthRoom %d size %.2f host %dx%d", c.getClass().getSimpleName(), text, w, h, in, room, widthRoom, size, host.getWidth(), host.getHeight());
+        Debug.log("fit %s '%s' %dx%d insets %s room %d widthRoom %d size %.2f host %dx%d cut %s", c.getClass().getSimpleName(), text, w, h, in, room, widthRoom, size, host.getWidth(), host.getHeight(), cut);
         tooltip(c, state, (size < TINY || cut) && Settings.on(Settings.Fix.HOVER) ? text : null);
         // Vision's next layout pass then computes the same (rounded) size and keeps this font.
         lc.setFontRatioX((float) (size / bw));
@@ -448,6 +448,30 @@ public final class FitText {
         }
         if (host != c && (host.getFont() == null || Math.abs(host.getFont().getSize2D() - size) > 0.01f)) {
             host.setFont(base.deriveFont(size));
+        }
+        if (c instanceof JLabel && !field && text != null && !text.regionMatches(true, 0, "<html", 0, 5)) {
+            // Ask the label's own UI at the font it now has: Ignition's look and feel measures text its own way, and
+            // at 125 % display scaling a label whose text measured 2 px short of its width still asked for 4 px more
+            // than it had and ended in "..." ("Lead Pump Sta..."). Shrink on in the same steps until the UI is
+            // satisfied (or the 75 % floor, where "..." and the hover text take over as before).
+            JLabel l = (JLabel) c;
+            int guard = 0;
+            while (size - STEP >= floor && l.getUI() != null && l.getUI().getPreferredSize(l).width > l.getWidth() && guard++ < 40) {
+                size -= STEP;
+                l.setFont(base.deriveFont(size));
+            }
+            if (guard > 0) {
+                float f = size - (float) Math.floor(size);
+                if (f > 0.48f && f < 0.52f) {
+                    size -= 0.03f;   // off the half-point, as above
+                    l.setFont(base.deriveFont(size));
+                }
+                lc.setFontRatioX((float) (size / bw));
+                lc.setFontRatioY((float) (size / bh));
+                boolean stillCut = l.getUI() != null && l.getUI().getPreferredSize(l).width > l.getWidth();
+                tooltip(c, state, (size < TINY || stillCut) && Settings.on(Settings.Fix.HOVER) ? text : null);
+                Debug.log("label '%s' ui fit: %.2f after %d steps, cut %s", text, size, guard, stillCut);
+            }
         }
     }
 
@@ -585,7 +609,51 @@ public final class FitText {
             return false;
         }
         // One pixel to spare: Swing measures the text again with rounding and ends it in "..." when it doesn't fit.
-        return text == null || text.isEmpty() || textWidth(c, font, text) <= widthRoom - 1;
+        if (text == null || text.isEmpty()) {
+            return true;
+        }
+        if (textWidth(c, font, text) > widthRoom - 1) {
+            return false;
+        }
+        return !(c instanceof JLabel) || !swingCuts((JLabel) c, font, text);
+    }
+
+    /**
+     * Whether Swing's own label layout (SwingUtilities.layoutCompoundLabel) would end a label's plain text in "..."
+     * at this font, measured with the label's font metrics and with those of its screen graphics. The label's look
+     * and feel can still ask for more: fit() checks its UI once the font is set.
+     */
+    static boolean swingCuts(JLabel l, Font font, String text) {
+        if (text.regionMatches(true, 0, "<html", 0, 5) || l.getWidth() <= 0 || l.getHeight() <= 0) {
+            return false;
+        }
+        Insets in = l.getInsets();
+        java.awt.Rectangle view = new java.awt.Rectangle(in.left, in.top, l.getWidth() - in.left - in.right,
+                l.getHeight() - in.top - in.bottom);
+        List<FontMetrics> metrics = new ArrayList<>();
+        metrics.add(l.getFontMetrics(font));
+        java.awt.Graphics g = null;
+        try {
+            g = l.getGraphics();
+            if (g != null) {
+                metrics.add(g.getFontMetrics(font));
+            }
+        } catch (RuntimeException ignored) {
+            // no screen graphics: the label's own metrics are enough
+        } finally {
+            if (g != null) {
+                g.dispose();
+            }
+        }
+        for (FontMetrics fm : metrics) {
+            String shown = SwingUtilities.layoutCompoundLabel(l, fm, text, l.getIcon(), l.getVerticalAlignment(),
+                    l.getHorizontalAlignment(), l.getVerticalTextPosition(), l.getHorizontalTextPosition(),
+                    new java.awt.Rectangle(view), new java.awt.Rectangle(), new java.awt.Rectangle(), l.getIconTextGap());
+            if (!text.equals(shown)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final java.awt.font.FontRenderContext FRC_AA_FRACTIONAL = new java.awt.font.FontRenderContext(null, true, true);
