@@ -454,25 +454,54 @@ public final class FitText {
             // at 125 % display scaling a label whose text measured 2 px short of its width still asked for 4 px more
             // than it had and ended in "..." ("Lead Pump Sta..."). Shrink on in the same steps until the UI is
             // satisfied (or the 75 % floor, where "..." and the hover text take over as before).
+            // The look and feel only knows its own text width once the label has painted at the new font (right after
+            // the font is set it asked for no extra room; two seconds later, 6 px more), so check again shortly after.
             JLabel l = (JLabel) c;
-            int guard = 0;
-            while (size - STEP >= floor && l.getUI() != null && l.getUI().getPreferredSize(l).width > l.getWidth() && guard++ < 40) {
-                size -= STEP;
-                l.setFont(base.deriveFont(size));
-            }
-            if (guard > 0) {
-                float f = size - (float) Math.floor(size);
-                if (f > 0.48f && f < 0.52f) {
-                    size -= 0.03f;   // off the half-point, as above
-                    l.setFont(base.deriveFont(size));
-                }
-                lc.setFontRatioX((float) (size / bw));
-                lc.setFontRatioY((float) (size / bh));
-                boolean stillCut = l.getUI() != null && l.getUI().getPreferredSize(l).width > l.getWidth();
-                tooltip(c, state, (size < TINY || stillCut) && Settings.on(Settings.Fix.HOVER) ? text : null);
-                Debug.log("label '%s' ui fit: %.2f after %d steps, cut %s", text, size, guard, stillCut);
+            uiFit(l, lc, state, text, floor, bw, bh, w, h);
+            for (int delay : new int[] {400, 2000}) {
+                javax.swing.Timer again = new javax.swing.Timer(delay, e -> {
+                    if (l.isShowing() && l.getWidth() == w && l.getHeight() == h && text.equals(l.getText())) {
+                        boolean was = applying;
+                        applying = true;
+                        try {
+                            uiFit(l, lc, state, text, floor, bw, bh, w, h);
+                        } finally {
+                            applying = was;
+                        }
+                    }
+                });
+                again.setRepeats(false);
+                again.start();
             }
         }
+    }
+
+    /** Shrinks a label in quarter points while its look and feel asks for more width than it has (down to the floor). */
+    private static void uiFit(JLabel l, FPMI_LC lc, State state, String text, float floor, double bw, double bh, int w, int h) {
+        Font font = l.getFont();
+        if (font == null || l.getUI() == null) {
+            return;
+        }
+        float size = font.getSize2D();
+        int guard = 0;
+        while (size - STEP >= floor && l.getUI().getPreferredSize(l).width > l.getWidth() && guard++ < 40) {
+            size -= STEP;
+            l.setFont(font.deriveFont(size));
+        }
+        if (guard == 0) {
+            return;
+        }
+        float f = size - (float) Math.floor(size);
+        if (f > 0.48f && f < 0.52f) {
+            size -= 0.03f;   // off the half-point, as in shrink()
+            l.setFont(font.deriveFont(size));
+        }
+        lc.setFontRatioX((float) (size / bw));
+        lc.setFontRatioY((float) (size / bh));
+        boolean stillCut = l.getUI().getPreferredSize(l).width > l.getWidth();
+        tooltip(l, state, (size < TINY || stillCut) && Settings.on(Settings.Fix.HOVER) ? text : null);
+        state.key = w + "x" + h + "|" + l.getFont().getSize2D() + "|" + text;
+        Debug.log("label '%s' ui fit: %.2f after %d steps, cut %s", text, size, guard, stillCut);
     }
 
     /** The component that holds the text and its padding: a spinner's inner text field, else the component itself. */
