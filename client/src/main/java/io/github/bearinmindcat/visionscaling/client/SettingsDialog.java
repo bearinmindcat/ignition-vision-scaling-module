@@ -67,7 +67,8 @@ final class SettingsDialog {
         }
 
         rows.heading("Small windows");
-        for (Settings.Fix fix : new Settings.Fix[] {Settings.Fix.DOCKS, Settings.Fix.ANCHORED, Settings.Fix.POPUPS}) {
+        for (Settings.Fix fix : new Settings.Fix[] {Settings.Fix.DOCKS, Settings.Fix.ANCHORED, Settings.Fix.POPUPS,
+                Settings.Fix.BIG_SCREENS}) {
             JCheckBox b = box(fix, boxes);
             dependents.add(b);
             rows.pair(b, hint(fix.hint));

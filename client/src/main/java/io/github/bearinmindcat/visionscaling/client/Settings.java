@@ -31,6 +31,7 @@ final class Settings {
         DOCKS("docks", "Title bar and menus", "shrink with the window"),
         ANCHORED("anchored", "Header bars and bottom tabs", "shrink with the screen"),
         POPUPS("popups", "Popups", "shrink to fit the window"),
+        BIG_SCREENS("bigScreens", "Screens bigger than the monitor", "shrink evenly at full screen too"),
         NO_SCROLLBARS("noScrollBars", "", "");   // shown as the "Smallest size" choice
 
         final String key;

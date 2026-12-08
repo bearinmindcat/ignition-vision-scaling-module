@@ -38,6 +38,32 @@ final class InnerParts {
     private static final String[] FONT_COLUMNS = {"SELECTED_FONT", "UNSELECTED_FONT"};
     /** A tab without a font of its own uses this (TabAttribute's default, "font(Dialog,PLAIN,12)"). */
     private static final Font DEFAULT_TAB_FONT = new Font("Dialog", Font.PLAIN, 12);
+    /** Vision's text form of a font, as tab data may hold it: font(Dialog,bold,11). */
+    private static final java.util.regex.Pattern FONT_TEXT =
+            java.util.regex.Pattern.compile("(?i)font\\(([^,]+),([^,]+),\\s*(\\d+)\\s*\\)");
+
+    /** A tab's font: a Font, or its text form (the field project's tabs hold "font(Dialog,bold,11)"); else Vision's default. */
+    static Font tabFont(Object v) {
+        if (v instanceof Font) {
+            return (Font) v;
+        }
+        if (v instanceof String) {
+            java.util.regex.Matcher m = FONT_TEXT.matcher(((String) v).trim());
+            if (m.matches()) {
+                String style = m.group(2).trim().toLowerCase();
+                int st = (style.contains("bold") ? Font.BOLD : 0) | (style.contains("italic") ? Font.ITALIC : 0);
+                try {
+                    return new Font(m.group(1).trim(), st, Integer.parseInt(m.group(3).trim()));
+                } catch (NumberFormatException ignored) {
+                    // not a size: Vision's default below
+                }
+            }
+        }
+        return DEFAULT_TAB_FONT;
+    }
+
+    /** What a side tab's renderer keeps beside its label (pixels, both sides together). */
+    private static final int SIDE_TAB_MARGIN = 14;
 
     private static final Map<PMITabStrip, TabState> tabs = new WeakHashMap<>();
     private static final Map<AlarmStatusTable, TableState> tables = new WeakHashMap<>();
@@ -120,6 +146,7 @@ final class InnerParts {
         Dataset applied;          // the tab data as the strip holds it after we set it (Vision copies it)
         double scale = 1;
         int width = -1;           // the strip width the labels were fitted to
+        int height = -1;          // and its height (side tabs are fitted to it)
 
         TabState(PMITabStrip t) {
             original = t.getTabData();
@@ -170,9 +197,12 @@ final class InnerParts {
         busy = true;
         try {
             // Like docked windows: only while the client is smaller than full screen, so a maximized client keeps
-            // Vision's own look (screens designed larger than the screen are drawn shrunk even then).
+            // Vision's own look (screens designed larger than the screen are drawn shrunk even then). With "Screens
+            // bigger than the monitor", also inside a docked window squeezed at full screen (a side menu built
+            // taller than the client: its tabs have to fit).
             VisionDesktop desktop = (VisionDesktop) SwingUtilities.getAncestorOfClass(VisionDesktop.class, c);
-            boolean small = desktop != null && ClientScale.scaleOf(desktop) < ClientScale.FULL;
+            boolean small = desktop != null && (ClientScale.scaleOf(desktop) < ClientScale.FULL
+                    || ClientScale.inSqueezedDock(c, desktop));
             double s = small && Settings.on(Settings.Fix.PARTS) ? scaleOf(c) : 1;
             if (s >= FitText.SHRUNK) {
                 s = 1;
@@ -223,17 +253,25 @@ final class InnerParts {
             }
             tabs.put(t, st);
         }
-        if (Math.abs(st.scale - s) < 0.01 && st.width == t.getWidth()) {
-            return;   // same scale and width: nothing to refit (a narrower strip needs smaller labels)
+        if (Math.abs(st.scale - s) < 0.01 && st.width == t.getWidth() && st.height == t.getHeight()) {
+            return;   // same scale and size: nothing to refit (a narrower strip needs smaller labels)
         }
         st.width = t.getWidth();
+        st.height = t.getHeight();
         double fontScale = s;
         if (t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT) {
-            // A side strip is as wide as its window: shrink the labels further until the widest one fits.
-            double room = t.getWidth() - 2 * st.padding * s - 12;
+            // A side strip is as wide as its window: shrink the labels further until the widest one fits. Text
+            // padding makes side tabs taller, not narrower (a strip with padding 50 still fits a label across almost
+            // its whole width), so the room is the width less the renderer's few pixels. A label that didn't fit at
+            // design size either (Vision cuts it) only shrinks as much as the strip got narrower.
+            double room = t.getWidth() - SIDE_TAB_MARGIN;
             double widest = widestLabel(t, st, s);
             if (widest > 0 && room > 0 && widest > room) {
-                fontScale = s * room / widest;
+                Rectangle2D design = FPMILayout.getPreferredBounds(t);
+                double designRoom = design == null ? 0 : design.getWidth() - SIDE_TAB_MARGIN;
+                double atDesign = widest / s;
+                double was = designRoom > 0 && atDesign > designRoom ? designRoom / atDesign : 1;
+                fontScale = s * Math.min(1, (room / widest) / was);
             }
             Debug.log("tabstrip %dx%d scale %.3f room %.1f widest %.1f fontScale %.3f", t.getWidth(), t.getHeight(), s, room, widest, fontScale);
         }
@@ -245,15 +283,61 @@ final class InnerParts {
             }
             for (int row = 0; row < scaled.getRowCount(); row++) {
                 Object v = scaled.getValueAt(row, col);
-                Font f = v instanceof Font ? (Font) v : DEFAULT_TAB_FONT;
+                Font f = tabFont(v);
                 scaled.setValueAt(row, col, f.deriveFont(Math.max(4f, (float) (f.getSize2D() * fontScale))));
             }
         }
         st.scale = s;
         t.setTabData(scaled);
         st.applied = t.getTabData();
-        t.setTextPadding(Math.max(2, (int) Math.round(st.padding * s)));
-        t.setInterTabSpace(Math.max(0, (int) Math.round(st.space * s)));
+        int pad = Math.max(2, (int) Math.round(st.padding * s));
+        int space = Math.max(0, (int) Math.round(st.space * s));
+        if (t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT) {
+            pad = sidePadding(t, st, scaled, pad, space);
+        }
+        t.setTextPadding(pad);
+        t.setInterTabSpace(space);
+    }
+
+    /**
+     * Side tabs that fit their strip at design size fit it shrunk too: a tab is its text height plus the padding
+     * (VerticalTabStripLayoutManager), and with whole-pixel text heights and rounded padding a strip of four tabs
+     * came out a few pixels short, so the strip showed its scroll arrows over the last tab. The padding gives way.
+     */
+    private static int sidePadding(PMITabStrip t, TabState st, Dataset scaled, int pad, int space) {
+        int n = 0;
+        int text = 0;
+        int designText = 0;
+        int hidden = scaled.getColumnNames().indexOf("HIDDEN");
+        for (int row = 0; row < scaled.getRowCount(); row++) {
+            if (hidden >= 0 && Boolean.TRUE.equals(scaled.getValueAt(row, hidden))) {
+                continue;
+            }
+            n++;
+            for (String name : FONT_COLUMNS) {
+                int col = scaled.getColumnNames().indexOf(name);
+                if (col < 0) {
+                    continue;
+                }
+                Object now = scaled.getValueAt(row, col);
+                Object was = st.original.getValueAt(row, col);
+                text = Math.max(text, t.getFontMetrics(tabFont(now)).getHeight());
+                designText = Math.max(designText, t.getFontMetrics(tabFont(was)).getHeight());
+            }
+        }
+        Rectangle2D design = FPMILayout.getPreferredBounds(t);
+        if (n == 0 || design == null) {
+            return pad;
+        }
+        double designTotal = 5 + st.space * (n - 1) + n * (double) (designText + st.padding);
+        if (designTotal > design.getHeight()) {
+            return pad;   // it scrolled at design size too
+        }
+        while (pad > 2 && 5 + space * (n - 1) + n * (text + pad) >= t.getHeight()) {
+            pad--;
+        }
+        Debug.log("side tabs %d: text %d pad %d of %d, strip %d", n, text, pad, st.padding, t.getHeight());
+        return pad;
     }
 
     /** The widest tab label at the scaled fonts (a tab's own font, else the strip's), in pixels. */
@@ -275,7 +359,7 @@ final class InnerParts {
             for (String fontCol : FONT_COLUMNS) {
                 int col = data.getColumnNames().indexOf(fontCol);
                 Object f = col < 0 ? null : data.getValueAt(row, col);
-                Font base = f instanceof Font ? (Font) f : DEFAULT_TAB_FONT;
+                Font base = tabFont(f);
                 {
                     Font scaledFont = base.deriveFont((float) (base.getSize2D() * s));
                     widest = Math.max(widest, t.getFontMetrics(scaledFont).stringWidth(label.toString()));

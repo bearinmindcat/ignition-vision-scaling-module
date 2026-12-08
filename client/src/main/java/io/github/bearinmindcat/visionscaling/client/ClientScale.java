@@ -13,6 +13,7 @@ import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.util.ArrayList;
 import java.util.Map;
@@ -32,7 +33,13 @@ import org.slf4j.LoggerFactory;
  * docks take most of the space and anchored parts overlap the shrinking rest. While the client is smaller than
  * its screen's full size, this scales each docked window's thickness by the same factor (Vision's dock layout uses
  * each docked window's current width or height) and lays anchored components out as relative ones (their layout
- * flags), and puts both back at full screen. A maximized client is never changed; the project isn't either.
+ * flags), and puts both back at full screen. The project itself is never changed.
+ *
+ * <p>"Screens bigger than the monitor": a project built for a bigger screen than the client has (a 1920 wide title
+ * bar in a client 1536 wide, e.g. 1920 x 1200 at 125 % Windows scaling) is drawn shrunk even at full screen. Then the
+ * docked windows' squeeze sets the client scale too, and every window Vision draws smaller than its design size gets
+ * its anchored parts laid out as relative ones, so they shrink with the screen instead of running off the edge or
+ * over the parts that do shrink.
  */
 final class ClientScale {
 
@@ -105,6 +112,87 @@ final class ClientScale {
         return Math.min(1, Math.min(visible.width / fullW, visible.height / fullH));
     }
 
+    /**
+     * The client scale the fixes use: the window's size against full screen and, with "Screens bigger than the
+     * monitor", also how much the docked windows are squeezed along their length (a client narrower than the title
+     * bar was built).
+     */
+    static double clientScale(VisionDesktop desktop) {
+        double s = scaleOf(desktop);
+        if (Settings.on(Settings.Fix.BIG_SCREENS)) {
+            s = Math.min(s, dockSqueeze(desktop));
+        }
+        return s;
+    }
+
+    /** A window's design size (its root container's), or null when Vision hasn't set it. */
+    static Point2D designOf(FPMIWindow win) {
+        Container root = win.getRootContainer();
+        if (!(root instanceof JComponent)) {
+            return null;
+        }
+        Point2D d = FPMILayout._getPrefSize((JComponent) root);
+        return d != null && d.getX() > 0 && d.getY() > 0 ? d : null;
+    }
+
+    /** How much smaller than its design size Vision draws a window's screen (at most 1; 1 when unknown). */
+    static double drawnScale(FPMIWindow win) {
+        Container root = win.getRootContainer();
+        Point2D d = designOf(win);
+        if (d == null || root.getWidth() <= 0 || root.getHeight() <= 0) {
+            return 1;
+        }
+        return Math.min(1, Math.min(root.getWidth() / d.getX(), root.getHeight() / d.getY()));
+    }
+
+    /** Whether a component is in a docked window squeezed along its length ("Screens bigger than the monitor"). */
+    static boolean inSqueezedDock(Component c, VisionDesktop desktop) {
+        if (!Settings.on(Settings.Fix.BIG_SCREENS)) {
+            return false;
+        }
+        FPMIWindow win = (FPMIWindow) SwingUtilities.getAncestorOfClass(FPMIWindow.class, c);
+        return win != null && win.getDockPosition() != FPMIWindow.DOCK_FLOAT && squeeze(desktop, win) < FULL;
+    }
+
+    /** The most squeezed docked window's squeeze (at most 1). */
+    static double dockSqueeze(VisionDesktop desktop) {
+        double s = 1;
+        for (JInternalFrame f : desktop.getAllFrames()) {
+            if (f instanceof FPMIWindow && f.isVisible() && ((FPMIWindow) f).getDockPosition() != FPMIWindow.DOCK_FLOAT) {
+                s = Math.min(s, squeeze(desktop, (FPMIWindow) f));
+            }
+        }
+        return s;
+    }
+
+    /**
+     * How much a docked window is squeezed along its length (at most 1): a title or bottom bar against the client's
+     * width, a side menu against the height the title and bottom bars leave it. Its thickness doesn't count: that is
+     * what this module scales. A side menu that fits isn't squeezed, so it keeps its size beside a squeezed title bar.
+     */
+    static double squeeze(VisionDesktop desktop, FPMIWindow win) {
+        int pos = win.getDockPosition();
+        Point2D d = designOf(win);
+        JScrollPane sp = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, desktop);
+        Dimension visible = sp != null ? sp.getViewport().getExtentSize() : desktop.getSize();
+        if (pos == FPMIWindow.DOCK_FLOAT || d == null || visible.width <= 0 || visible.height <= 0) {
+            return 1;
+        }
+        if (pos == FPMIWindow.DOCK_NORTH || pos == FPMIWindow.DOCK_SOUTH) {
+            return Math.min(1, visible.width / d.getX());
+        }
+        int left = visible.height;
+        for (JInternalFrame f : desktop.getAllFrames()) {
+            if (f instanceof FPMIWindow && f.isVisible()) {
+                int p = ((FPMIWindow) f).getDockPosition();
+                if (p == FPMIWindow.DOCK_NORTH || p == FPMIWindow.DOCK_SOUTH) {
+                    left -= f.getHeight();
+                }
+            }
+        }
+        return left <= 0 ? 1 : Math.min(1, left / d.getY());
+    }
+
     private static final java.util.Set<VisionDesktop> scheduled = java.util.Collections.newSetFromMap(new WeakHashMap<>());
 
     /** Updates a desktop after the current layout pass, once however many events ask for it. */
@@ -123,11 +211,16 @@ final class ClientScale {
         }
         busy = true;
         try {
-            double s = scaleOf(desktop);
+            double s = clientScale(desktop);
             boolean small = s < FULL;
-            boolean docks = small && Settings.on(Settings.Fix.DOCKS);
-            boolean anchored = small && Settings.on(Settings.Fix.ANCHORED);
+            boolean big = Settings.on(Settings.Fix.BIG_SCREENS);
+            double screen = scaleOf(desktop);
+            boolean docks = Settings.on(Settings.Fix.DOCKS);
+            boolean anchoredFix = Settings.on(Settings.Fix.ANCHORED);
             boolean popups = small && Settings.on(Settings.Fix.POPUPS);
+            if (Debug.ON) {
+                Debug.log("update: client scale %.3f (window %.3f, docks %.3f)", s, screen, dockSqueeze(desktop));
+            }
             Settings.Position position = Settings.position();
             Rectangle area = freeArea(desktop);
             boolean changed = false;
@@ -136,11 +229,20 @@ final class ClientScale {
                     continue;
                 }
                 FPMIWindow win = (FPMIWindow) f;
-                changed |= dock(win, docks ? s : 1);
+                // Each docked window shrinks with the client, and with "Screens bigger than the monitor" also by
+                // its own squeeze (a title bar built wider than the client); a side menu that fits keeps its width.
+                double thick = big ? Math.min(screen, squeeze(desktop, win)) : screen;
+                changed |= dock(win, docks && thick < FULL ? thick : 1);
                 // A screen moved or stretched as one picture: its anchored parts go with it. Docked windows too (a
                 // menu docked at the side of a tall window goes to the top, like the screen beside it).
                 boolean moved = position != Settings.Position.CENTER;
-                changed |= anchors(win, anchored || moved);
+                // A screen drawn smaller than it was built (a small client, or a big screen at full screen): its
+                // anchored parts would keep their full size while the rest shrinks.
+                boolean shrunk = small || (big && drawnScale(win) < FULL);
+                if (Debug.ON) {
+                    Debug.log("  window %s design %s drawn %.3f shrunk %s", win.getPath(), designOf(win), drawnScale(win), shrunk);
+                }
+                changed |= anchors(win, (anchoredFix && shrunk) || moved);
                 changed |= position(win, moved ? position : Settings.Position.CENTER);
                 changed |= popup(win, area, popups);
                 if (win.getRootContainer() != null) {
