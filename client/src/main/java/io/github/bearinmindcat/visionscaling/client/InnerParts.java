@@ -211,6 +211,24 @@ final class InnerParts {
                 tab((PMITabStrip) c, s);
             } else if (c instanceof AlarmStatusTable) {
                 table((AlarmStatusTable) c, s);
+                if (Settings.on(Settings.Fix.PARTS)) {
+                    AlarmStatusTable a = (AlarmStatusTable) c;
+                    // The saved view may be applied again once the table has its alarms: after a new width, share
+                    // the columns out again shortly after too.
+                    for (int delay : columns(a, false) ? new int[] {600, 2500} : new int[0]) {
+                        javax.swing.Timer again = new javax.swing.Timer(delay, e -> {
+                            if (a.isShowing()) {
+                                try {
+                                    columns(a, true);
+                                } catch (RuntimeException ex) {
+                                    LOG.debug("Could not share out alarm table columns", ex);
+                                }
+                            }
+                        });
+                        again.setRepeats(false);
+                        again.start();
+                    }
+                }
             } else if (c instanceof PMIEasyChart) {
                 chart((PMIEasyChart) c, s);
             } else if (c instanceof PMICommentsPanel2) {
@@ -237,7 +255,37 @@ final class InnerParts {
             tabs.remove(t);  // The project changed the tabs: start again from those.
             st = null;
         }
+        boolean side = t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT;
         if (s == 1) {
+            if (side && Settings.on(Settings.Fix.PARTS)) {
+                // Side tabs that don't fit their strip at full size: Vision covers the last ones with scroll arrows
+                // (a menu of 12 tabs 66 px tall in an 815 px strip; built in Ignition 7.9, whose font was a little
+                // shorter). The padding gives way so every tab shows; the fonts stay.
+                if (st == null) {
+                    st = new TabState(t);
+                    if (st.original == null) {
+                        return;
+                    }
+                    tabs.put(t, st);
+                }
+                if (st.scale != 1) {
+                    t.setTabData(st.original);
+                    st.scale = 1;
+                }
+                st.width = t.getWidth();
+                st.height = t.getHeight();
+                int pad = sidePadding(t, st, st.original, st.padding, st.space);
+                if (pad < st.padding) {
+                    if (t.getTextPadding() != pad) {
+                        t.setTextPadding(pad);
+                    }
+                    if (t.getInterTabSpace() != st.space) {
+                        t.setInterTabSpace(st.space);
+                    }
+                    st.applied = t.getTabData();
+                    return;
+                }
+            }
             if (st != null) {
                 tabs.remove(t);
                 t.setTabData(st.original);
@@ -300,14 +348,14 @@ final class InnerParts {
     }
 
     /**
-     * Side tabs that fit their strip at design size fit it shrunk too: a tab is its text height plus the padding
-     * (VerticalTabStripLayoutManager), and with whole-pixel text heights and rounded padding a strip of four tabs
-     * came out a few pixels short, so the strip showed its scroll arrows over the last tab. The padding gives way.
+     * Side tabs fit their strip: a tab is its text height plus the padding (VerticalTabStripLayoutManager), and when
+     * the tabs come to the strip's height Vision covers its bottom with scroll arrows. The padding gives way (to 2 px)
+     * until every tab fits, whether the strip shrank (whole-pixel text heights and rounded padding left four tabs a
+     * few pixels short) or the menu was built too tall for its strip.
      */
     private static int sidePadding(PMITabStrip t, TabState st, Dataset scaled, int pad, int space) {
         int n = 0;
         int text = 0;
-        int designText = 0;
         int hidden = scaled.getColumnNames().indexOf("HIDDEN");
         for (int row = 0; row < scaled.getRowCount(); row++) {
             if (hidden >= 0 && Boolean.TRUE.equals(scaled.getValueAt(row, hidden))) {
@@ -319,19 +367,11 @@ final class InnerParts {
                 if (col < 0) {
                     continue;
                 }
-                Object now = scaled.getValueAt(row, col);
-                Object was = st.original.getValueAt(row, col);
-                text = Math.max(text, t.getFontMetrics(tabFont(now)).getHeight());
-                designText = Math.max(designText, t.getFontMetrics(tabFont(was)).getHeight());
+                text = Math.max(text, t.getFontMetrics(tabFont(scaled.getValueAt(row, col))).getHeight());
             }
         }
-        Rectangle2D design = FPMILayout.getPreferredBounds(t);
-        if (n == 0 || design == null) {
+        if (n == 0 || t.getHeight() <= 0) {
             return pad;
-        }
-        double designTotal = 5 + st.space * (n - 1) + n * (double) (designText + st.padding);
-        if (designTotal > design.getHeight()) {
-            return pad;   // it scrolled at design size too
         }
         while (pad > 2 && 5 + space * (n - 1) + n * (text + pad) >= t.getHeight()) {
             pad--;
@@ -404,6 +444,121 @@ final class InnerParts {
             }
         });
         t.revalidate();
+    }
+
+    /** Alarm table -> the width its columns were last shared out for. */
+    private static final Map<javax.swing.JTable, Integer> columnRoom = new WeakHashMap<>();
+
+    /**
+     * Alarm table columns keep the shares of the width they were saved with. The saved view (Default View) gives a
+     * column a preferred width (often the 15 px minimum) and the width it had; Swing splits a table's spare width
+     * evenly over its columns, so at design size a 15 px "Active Time" column is 121 px wide, and in a table drawn
+     * smaller the spare width goes and that column with it ("Acti..." and "12...." for the date). Each column gets
+     * its saved width's share of the room instead (the same widths at design size).
+     */
+    private static boolean columns(AlarmStatusTable t, boolean force) {
+        Map<String, Integer> saved = savedWidths(t.getDefaultView());
+        javax.swing.JTable table = innerTable(t);
+        if (saved.isEmpty() || table == null) {
+            return false;
+        }
+        int room = table.getParent() instanceof javax.swing.JViewport ? table.getParent().getWidth() : table.getWidth();
+        if (room <= 0) {
+            return false;
+        }
+        Integer last = columnRoom.get(table);
+        if (!force && last != null && last == room) {
+            return false;   // already shared out for this width (an operator may have dragged a column since)
+        }
+        javax.swing.table.TableColumnModel cm = table.getColumnModel();
+        java.util.List<javax.swing.table.TableColumn> mine = new ArrayList<>();
+        double total = 0;
+        int other = 0;
+        for (int i = 0; i < cm.getColumnCount(); i++) {
+            javax.swing.table.TableColumn col = cm.getColumn(i);
+            Integer w = saved.get(String.valueOf(col.getHeaderValue()));
+            if (w != null && w > 0) {
+                mine.add(col);
+                total += w;
+            } else {
+                other += col.getWidth();
+            }
+        }
+        int left = room - other;
+        if (mine.isEmpty() || total <= 0 || left <= 0) {
+            return false;
+        }
+        int given = 0;
+        for (int i = 0; i < mine.size(); i++) {
+            javax.swing.table.TableColumn col = mine.get(i);
+            int w = i == mine.size() - 1 ? left - given
+                    : (int) Math.round(saved.get(String.valueOf(col.getHeaderValue())) * left / total);
+            w = Math.max(col.getMinWidth(), w);
+            given += w;
+            col.setPreferredWidth(w);
+            col.setWidth(w);
+        }
+        columnRoom.put(table, room);
+        table.revalidate();
+        table.repaint();
+        if (table.getTableHeader() != null) {
+            table.getTableHeader().repaint();
+        }
+        Debug.log("alarm table columns: %d shared over %d px", mine.size(), left);
+        return true;
+    }
+
+    /** Column name -> width from a saved alarm table view ("version, table width, then name, index, max, min, preferred, width" per column). */
+    static Map<String, Integer> savedWidths(String view) {
+        Map<String, Integer> out = new java.util.LinkedHashMap<>();
+        if (view == null || view.isEmpty()) {
+            return out;
+        }
+        String[] p = view.split("\t", -1);
+        for (int i = 2; i + 5 < p.length; i += 6) {
+            if (p[i].isEmpty()) {
+                break;
+            }
+            try {
+                for (int k = 1; k <= 4; k++) {
+                    Integer.parseInt(p[i + k]);
+                }
+                out.put(p[i], Integer.parseInt(p[i + 5]));
+            } catch (NumberFormatException e) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static final java.lang.reflect.Field ALARM_TABLE_FIELD = alarmTableField();
+
+    private static java.lang.reflect.Field alarmTableField() {
+        try {
+            java.lang.reflect.Field f = com.inductiveautomation.factorypmi.application.components.alarm.AbstractAlarmTable.class.getDeclaredField("table");
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The alarm table's own table (not the check box column beside it). */
+    private static javax.swing.JTable innerTable(AlarmStatusTable t) {
+        try {
+            if (ALARM_TABLE_FIELD != null && ALARM_TABLE_FIELD.get(t) instanceof javax.swing.JTable) {
+                return (javax.swing.JTable) ALARM_TABLE_FIELD.get(t);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // fall through
+        }
+        javax.swing.JTable[] best = {null};
+        ClientScale.walk(t, c -> {
+            if (c instanceof javax.swing.JTable && (best[0] == null || ((javax.swing.JTable) c).getColumnCount() > best[0].getColumnCount())) {
+                best[0] = (javax.swing.JTable) c;
+            }
+        });
+        return best[0];
     }
 
     private static Font scaled(Font f, double s) {
