@@ -59,6 +59,10 @@ final class ClientScale {
     private static final Map<JComponent, Saved> saved = new WeakHashMap<>();
     /** A screen's top-level component -> its own aspect-ratio flags, while the screen position isn't Vision's. */
     private static final Map<JComponent, Integer> savedAr = new WeakHashMap<>();
+    /** A screen's root container -> its own design size, while the box its content uses stands in for it. */
+    private static final Map<JComponent, Point2D> savedDesign = new WeakHashMap<>();
+    /** Where Vision keeps a container's design size (FPMILayout._getPrefSize). */
+    private static final String PREF_SIZE = "vision.prefsize2d";
     private static boolean busy;
 
     private static final class Saved {
@@ -131,8 +135,91 @@ final class ClientScale {
         if (!(root instanceof JComponent)) {
             return null;
         }
-        Point2D d = FPMILayout._getPrefSize((JComponent) root);
+        Point2D own = savedDesign.get(root);
+        Point2D d = own != null ? own : FPMILayout._getPrefSize((JComponent) root);
         return d != null && d.getX() > 0 && d.getY() > 0 ? d : null;
+    }
+
+    /**
+     * The part of a window's design its components use: from the top left corner to the farthest right and bottom
+     * edges of its root container's components, within the design (components left outside it never showed).
+     */
+    static Point2D contentOf(FPMIWindow win) {
+        Container root = win.getRootContainer();
+        Point2D d = designOf(win);
+        if (root == null || d == null) {
+            return null;
+        }
+        double right = 0;
+        double bottom = 0;
+        for (Component child : root.getComponents()) {
+            if (!(child instanceof JComponent)) {
+                continue;
+            }
+            Rectangle2D b;
+            try {
+                b = FPMILayout.getPreferredBounds((JComponent) child);
+            } catch (RuntimeException e) {
+                b = null;
+            }
+            if (b == null || b.getWidth() <= 0 || b.getHeight() <= 0) {
+                continue;
+            }
+            right = Math.max(right, b.getMaxX());
+            bottom = Math.max(bottom, b.getMaxY());
+        }
+        if (right <= 0 || bottom <= 0) {
+            return d;
+        }
+        return new Point2D.Double(Math.min(right, d.getX()), Math.min(bottom, d.getY()));
+    }
+
+    /**
+     * While a screen's anchored parts are laid out as relative ones, its design size becomes the box its content
+     * uses, so the screen shrinks only as far as its content needs. A screen built 1937 x 1210 with everything in
+     * its top left 1648 x 893 fits a 1769 x 929 main window at full size; measured by its design size it was drawn at
+     * 77 %. Content that fits is drawn at full size (the design becomes the window's own size). Off: Vision's own.
+     */
+    private static boolean contentDesign(FPMIWindow win, boolean on) {
+        Container root = win.getRootContainer();
+        if (!(root instanceof JComponent)) {
+            return false;
+        }
+        JComponent r = (JComponent) root;
+        Point2D own = savedDesign.get(r);
+        if (!on) {
+            if (own == null) {
+                return false;
+            }
+            savedDesign.remove(r);
+            r.putClientProperty(PREF_SIZE, own);
+            invalidate(r);
+            return true;
+        }
+        Point2D content = contentOf(win);
+        if (content == null || r.getWidth() <= 0 || r.getHeight() <= 0) {
+            return false;
+        }
+        double fit = Math.min(1, Math.min(r.getWidth() / content.getX(), r.getHeight() / content.getY()));
+        Point2D target = fit < 1 ? content : new Point2D.Double(r.getWidth(), r.getHeight());
+        if (own == null) {
+            own = FPMILayout._getPrefSize(r);
+            if (own == null) {
+                return false;
+            }
+            savedDesign.put(r, own);
+        }
+        Object now = r.getClientProperty(PREF_SIZE);
+        if (now instanceof Point2D && Math.abs(((Point2D) now).getX() - target.getX()) < 0.5
+                && Math.abs(((Point2D) now).getY() - target.getY()) < 0.5) {
+            return false;
+        }
+        r.putClientProperty(PREF_SIZE, target);
+        invalidate(r);
+        if (Debug.ON) {
+            Debug.log("  window %s content %s fit %.3f design now %s", win.getPath(), content, fit, target);
+        }
+        return true;
     }
 
     /** How much smaller than its design size Vision draws a window's screen (at most 1; 1 when unknown). */
@@ -242,7 +329,11 @@ final class ClientScale {
                 if (Debug.ON) {
                     Debug.log("  window %s design %s drawn %.3f shrunk %s", win.getPath(), designOf(win), drawnScale(win), shrunk);
                 }
-                changed |= anchors(win, (anchoredFix && shrunk) || moved);
+                boolean relative = (anchoredFix && shrunk) || moved;
+                changed |= anchors(win, relative);
+                // A screen (not a docked window, whose thickness is scaled above) then shrinks only as far as its
+                // content needs, not as far as its design size says.
+                changed |= contentDesign(win, anchoredFix && shrunk && win.getDockPosition() == FPMIWindow.DOCK_FLOAT);
                 changed |= position(win, moved ? position : Settings.Position.CENTER);
                 changed |= popup(win, area, popups);
                 if (win.getRootContainer() != null) {
@@ -505,6 +596,11 @@ final class ClientScale {
             }
         }
         savedAr.clear();
+        for (Map.Entry<JComponent, Point2D> e : new ArrayList<>(savedDesign.entrySet())) {
+            e.getKey().putClientProperty(PREF_SIZE, e.getValue());
+            invalidate(e.getKey());
+        }
+        savedDesign.clear();
         designThickness.clear();
         for (Map.Entry<FPMIWindow, Dimension> e : new ArrayList<>(popupApplied.entrySet())) {
             Dimension own = popupSize.get(e.getKey());
