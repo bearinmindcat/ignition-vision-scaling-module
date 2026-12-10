@@ -116,6 +116,8 @@ public final class FitText {
         long windowStart;        // loop breaker: same-size refits counted per second
         int fitsInWindow;
         long pausedUntil;
+        Boolean bare;            // a value box drawn without a border (nothing to replace)
+        double tolerance;        // how much taller than its room the text line was at design size (0: not known yet)
 
         State(float ratioX, float ratioY) {
             this.ratioX = ratioX;
@@ -314,7 +316,17 @@ public final class FitText {
     private static void shrink(JComponent c, FPMI_LC lc, State state, boolean field, boolean textFit, String text, int w, int h,
                                double bw, double bh, double designHeight) {
         JComponent host = host(c);
-        if (field) {
+        if (state.bare == null) {
+            Border own = host.getBorder();
+            Insets oi = own == null ? null : own.getBorderInsets(host);
+            state.bare = oi == null || (oi.top == 0 && oi.left == 0 && oi.bottom == 0 && oi.right == 0);
+        }
+        if (state.tolerance == 0) {
+            state.tolerance = tolerance(c, host, designHeight);
+        }
+        // A value box drawn without a border keeps it that way: there is no look-and-feel frame to make room in, and
+        // a line around it changed its look (the Comms screen's percent boxes).
+        if (field && !(host == c && state.bare)) {
             if (state.border == null) {
                 state.border = host.getBorder();
             }
@@ -360,7 +372,7 @@ public final class FitText {
             Insets si = new Insets(Math.max(1, (int) Math.round(oi.top * sc)), Math.max(1, (int) Math.round(oi.left * sc)),
                     Math.max(1, (int) Math.round(oi.bottom * sc)), Math.max(1, (int) Math.round(oi.right * sc)));
             if (!(c.getBorder() instanceof ScaledBorder && ((ScaledBorder) c.getBorder()).insets.equals(si))) {
-                c.setBorder(new ScaledBorder(state.border, si));
+                c.setBorder(new ScaledBorder(state.border, si, sc));
             }
         }
         if (c instanceof AbstractButton) {
@@ -423,6 +435,9 @@ public final class FitText {
         // A button's text is centered and may run over its padding (Vision's own size does), so only keep it
         // inside the button itself; fields and labels keep their text inside their insets.
         int room = c instanceof AbstractButton ? h - 2 : host.getHeight() - in.top - in.bottom;
+        // Text the design itself squeezed (a bold 25 number in a 28 px box: its line is taller than the box, but its
+        // digits show) may stay squeezed as much: fitting it strictly halved the Comms screen's numbers.
+        room = (int) Math.floor(room * Math.max(1, state.tolerance));
         int widthRoom = host.getWidth() - in.left - in.right - iconWidth(c);
         Font base = c.getFont();
         // Value boxes shrink as far as it takes (a number must show whole); labels and buttons only to 75 % of
@@ -449,18 +464,20 @@ public final class FitText {
         if (host != c && (host.getFont() == null || Math.abs(host.getFont().getSize2D() - size) > 0.01f)) {
             host.setFont(base.deriveFont(size));
         }
-        if (c instanceof JLabel && !field && text != null && !text.regionMatches(true, 0, "<html", 0, 5)) {
+        boolean plainButton = c instanceof AbstractButton && !(c instanceof JCheckBox || c instanceof JRadioButton);
+        if ((c instanceof JLabel || plainButton) && !field && text != null && !text.regionMatches(true, 0, "<html", 0, 5)) {
             // Ask the label's own UI at the font it now has: Ignition's look and feel measures text its own way, and
             // at 125 % display scaling a label whose text measured 2 px short of its width still asked for 4 px more
             // than it had and ended in "..." ("Lead Pump Sta..."). Shrink on in the same steps until the UI is
             // satisfied (or the 75 % floor, where "..." and the hover text take over as before).
             // The look and feel only knows its own text width once the label has painted at the new font (right after
             // the font is set it asked for no extra room; two seconds later, 6 px more), so check again shortly after.
-            JLabel l = (JLabel) c;
+            // Buttons too: a title-bar tab measured to fit at 200 % display scaling still ended in "..." there.
+            JComponent l = c;
             uiFit(l, lc, state, text, floor, bw, bh, w, h);
             for (int delay : new int[] {400, 2000}) {
                 javax.swing.Timer again = new javax.swing.Timer(delay, e -> {
-                    if (l.isShowing() && l.getWidth() == w && l.getHeight() == h && text.equals(l.getText())) {
+                    if (l.isShowing() && l.getWidth() == w && l.getHeight() == h && text.equals(text(l))) {
                         boolean was = applying;
                         applying = true;
                         try {
@@ -476,15 +493,23 @@ public final class FitText {
         }
     }
 
-    /** Shrinks a label in quarter points while its look and feel asks for more width than it has (down to the floor). */
-    private static void uiFit(JLabel l, FPMI_LC lc, State state, String text, float floor, double bw, double bh, int w, int h) {
+    /** The width a label's or button's look and feel asks for (0 when it has no UI). */
+    private static int uiWidth(JComponent c) {
+        javax.swing.plaf.ComponentUI ui = c instanceof JLabel ? ((JLabel) c).getUI()
+                : c instanceof AbstractButton ? ((AbstractButton) c).getUI() : null;
+        java.awt.Dimension d = ui == null ? null : ui.getPreferredSize(c);
+        return d == null ? 0 : d.width;
+    }
+
+    /** Shrinks a label or button in quarter points while its look and feel asks for more width than it has (down to the floor). */
+    private static void uiFit(JComponent l, FPMI_LC lc, State state, String text, float floor, double bw, double bh, int w, int h) {
         Font font = l.getFont();
-        if (font == null || l.getUI() == null) {
+        if (font == null || uiWidth(l) == 0) {
             return;
         }
         float size = font.getSize2D();
         int guard = 0;
-        while (size - STEP >= floor && l.getUI().getPreferredSize(l).width > l.getWidth() && guard++ < 40) {
+        while (size - STEP >= floor && uiWidth(l) > l.getWidth() && guard++ < 40) {
             size -= STEP;
             l.setFont(font.deriveFont(size));
         }
@@ -498,7 +523,7 @@ public final class FitText {
         }
         lc.setFontRatioX((float) (size / bw));
         lc.setFontRatioY((float) (size / bh));
-        boolean stillCut = l.getUI().getPreferredSize(l).width > l.getWidth();
+        boolean stillCut = uiWidth(l) > l.getWidth();
         tooltip(l, state, (size < TINY || stillCut) && Settings.on(Settings.Fix.HOVER) ? text : null);
         state.key = w + "x" + h + "|" + l.getFont().getSize2D() + "|" + text;
         Debug.log("label '%s' ui fit: %.2f after %d steps, cut %s", text, size, guard, stillCut);
@@ -598,13 +623,35 @@ public final class FitText {
         final Border inner;
         final Insets insets;
 
+        final double scale;
+
         ScaledBorder(Border inner, Insets insets) {
+            this(inner, insets, 1);
+        }
+
+        ScaledBorder(Border inner, Insets insets, double scale) {
             this.inner = inner;
             this.insets = insets;
+            this.scale = scale;
         }
 
         @Override
         public void paintBorder(java.awt.Component c, java.awt.Graphics g, int x, int y, int w, int h) {
+            // A border that draws thick lines of its own (a momentary button's indicator band and edge line) is drawn
+            // smaller with the button, so the text given its room doesn't run under the lines. The look and feel's
+            // borders, mostly empty padding, keep their own drawing.
+            if (scale < 0.99 && scale > 0.1 && g instanceof java.awt.Graphics2D
+                    && drawsLines(inner)) {
+                java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
+                try {
+                    g2.translate(x, y);
+                    g2.scale(scale, scale);
+                    inner.paintBorder(c, g2, 0, 0, (int) Math.round(w / scale), (int) Math.round(h / scale));
+                } finally {
+                    g2.dispose();
+                }
+                return;
+            }
             inner.paintBorder(c, g, x, y, w, h);
         }
 
@@ -617,23 +664,59 @@ public final class FitText {
         public boolean isBorderOpaque() {
             return inner.isBorderOpaque();
         }
+
+        private static boolean drawsLines(Border b) {
+            if (b instanceof CompoundBorder) {
+                return drawsLines(((CompoundBorder) b).getOutsideBorder()) || drawsLines(((CompoundBorder) b).getInsideBorder());
+            }
+            return b != null && b.getClass().getName().contains("MomentaryButtonBorder");
+        }
     }
 
-    private static boolean fits(JComponent c, Font font, String text, int room, int widthRoom) {
+    /**
+     * How much taller than its room a component's text line was at design size, at Vision's own font for it (1 when
+     * it fit; at most 2, about a line's height over its digits' height).
+     */
+    private static double tolerance(JComponent c, JComponent host, double designHeight) {
+        FPMI_LC lc = constraints(c);
+        Rectangle2D design = FPMILayout.getPreferredBounds(c);
+        State state = states.get(c);
+        if (lc == null || design == null || state == null || c.getFont() == null) {
+            return 1;
+        }
+        int size = Math.round(Math.min(state.ratioX * (float) design.getWidth(), state.ratioY * (float) design.getHeight()));
+        if (size <= 0) {
+            return 1;
+        }
+        Insets in = host.getInsets();
+        double room = c instanceof AbstractButton ? designHeight - 2 : designHeight - in.top - in.bottom;
+        if (room <= 0) {
+            return 1;
+        }
+        double t = need(host, c.getFont().deriveFont((float) size)) / room;
+        return Math.max(1, Math.min(2, t));
+    }
+
+    /** The height a component's text line needs to show whole (see fits). */
+    private static double need(JComponent c, Font font) {
         FontMetrics fm = c.getFontMetrics(font);
         // Swing centers the line (ascent + descent) in the room, and digits and capitals only fill the middle of it:
         // the tops of the digits stay inside while room >= 2 x digit height - ascent + descent, and the baseline
         // while room >= ascent - descent. Requiring the whole line to fit shrank text that Vision draws whole.
         int asc = fm.getAscent();
         int desc = fm.getDescent();
-        double digit = font.createGlyphVector(fm.getFontRenderContext(), "0").getVisualBounds().getHeight();
-        double need = Math.max(asc - desc, 2 * digit - asc + desc);
         if (c instanceof JTextField) {
             // In a running client a value box doesn't place its line where the centered rule expects (tested at
             // 125 % display scaling: a pixel cut off the tops or bottoms of the digits even with two pixels spare),
             // so there the whole line must fit, with one pixel of slack.
-            need = asc + desc;
+            return asc + desc;
         }
+        double digit = font.createGlyphVector(fm.getFontRenderContext(), "0").getVisualBounds().getHeight();
+        return Math.max(asc - desc, 2 * digit - asc + desc);
+    }
+
+    private static boolean fits(JComponent c, Font font, String text, int room, int widthRoom) {
+        double need = need(c, font);
         if (need > room + 1) {
             return false;
         }
@@ -644,40 +727,52 @@ public final class FitText {
         if (textWidth(c, font, text) > widthRoom - 1) {
             return false;
         }
-        return !(c instanceof JLabel) || !swingCuts((JLabel) c, font, text);
+        return !swingCuts(c, font, text);
     }
 
     /**
-     * Whether Swing's own label layout (SwingUtilities.layoutCompoundLabel) would end a label's plain text in "..."
-     * at this font, measured with the label's font metrics and with those of its screen graphics. The label's look
-     * and feel can still ask for more: fit() checks its UI once the font is set.
+     * Whether Swing's own label layout (SwingUtilities.layoutCompoundLabel) would end a label's or button's plain text
+     * in "..." at this font, measured with the component's font metrics and with those of its screen graphics (which
+     * carry the display scaling). A label's look and feel can still ask for more: fit() checks its UI once the font
+     * is set.
      */
-    static boolean swingCuts(JLabel l, Font font, String text) {
-        if (text.regionMatches(true, 0, "<html", 0, 5) || l.getWidth() <= 0 || l.getHeight() <= 0) {
+    static boolean swingCuts(JComponent c, Font font, String text) {
+        if (!(c instanceof JLabel || c instanceof AbstractButton) || text == null || text.isEmpty()
+                || text.regionMatches(true, 0, "<html", 0, 5) || c.getWidth() <= 0 || c.getHeight() <= 0) {
             return false;
         }
-        Insets in = l.getInsets();
-        java.awt.Rectangle view = new java.awt.Rectangle(in.left, in.top, l.getWidth() - in.left - in.right,
-                l.getHeight() - in.top - in.bottom);
+        Insets in = c.getInsets();
+        java.awt.Rectangle view = new java.awt.Rectangle(in.left, in.top, c.getWidth() - in.left - in.right,
+                c.getHeight() - in.top - in.bottom);
         List<FontMetrics> metrics = new ArrayList<>();
-        metrics.add(l.getFontMetrics(font));
+        metrics.add(c.getFontMetrics(font));
         java.awt.Graphics g = null;
         try {
-            g = l.getGraphics();
+            g = c.getGraphics();
             if (g != null) {
                 metrics.add(g.getFontMetrics(font));
             }
         } catch (RuntimeException ignored) {
-            // no screen graphics: the label's own metrics are enough
+            // no screen graphics: the component's own metrics are enough
         } finally {
             if (g != null) {
                 g.dispose();
             }
         }
         for (FontMetrics fm : metrics) {
-            String shown = SwingUtilities.layoutCompoundLabel(l, fm, text, l.getIcon(), l.getVerticalAlignment(),
-                    l.getHorizontalAlignment(), l.getVerticalTextPosition(), l.getHorizontalTextPosition(),
-                    new java.awt.Rectangle(view), new java.awt.Rectangle(), new java.awt.Rectangle(), l.getIconTextGap());
+            String shown;
+            if (c instanceof JLabel) {
+                JLabel l = (JLabel) c;
+                shown = SwingUtilities.layoutCompoundLabel(l, fm, text, l.getIcon(), l.getVerticalAlignment(),
+                        l.getHorizontalAlignment(), l.getVerticalTextPosition(), l.getHorizontalTextPosition(),
+                        new java.awt.Rectangle(view), new java.awt.Rectangle(), new java.awt.Rectangle(), l.getIconTextGap());
+            } else {
+                AbstractButton b = (AbstractButton) c;
+                shown = SwingUtilities.layoutCompoundLabel(b, fm, text, b.getIcon(), b.getVerticalAlignment(),
+                        b.getHorizontalAlignment(), b.getVerticalTextPosition(), b.getHorizontalTextPosition(),
+                        new java.awt.Rectangle(view), new java.awt.Rectangle(), new java.awt.Rectangle(),
+                        b.getIcon() == null ? 0 : b.getIconTextGap());
+            }
             if (!text.equals(shown)) {
                 return true;
             }
@@ -697,6 +792,17 @@ public final class FitText {
         double w = c.getFontMetrics(font).stringWidth(text);
         w = Math.max(w, Math.ceil(font.getStringBounds(text, FRC_AA_FRACTIONAL).getWidth()));
         w = Math.max(w, Math.ceil(font.getStringBounds(text, FRC_AA).getWidth()));
+        // At the display's scaling (125 %, or a phone's over Remote Desktop) glyphs are hinted to whole device pixels,
+        // and a Remote Desktop session usually turns font smoothing off: small text then runs a few pixels wider than
+        // the unscaled measure (labels and title-bar tabs ended in "..." only there).
+        java.awt.GraphicsConfiguration gc = c.getGraphicsConfiguration();
+        java.awt.geom.AffineTransform tx = gc == null ? null : gc.getDefaultTransform();
+        if (tx != null && !tx.isIdentity()) {
+            for (boolean aa : new boolean[] {true, false}) {
+                java.awt.font.FontRenderContext frc = new java.awt.font.FontRenderContext(tx, aa, false);
+                w = Math.max(w, Math.ceil(font.getStringBounds(text, frc).getWidth()));
+            }
+        }
         return w;
     }
 
