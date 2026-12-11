@@ -37,6 +37,12 @@ final class InnerParts {
 
     private static final Logger LOG = LoggerFactory.getLogger("VisionScalingFix");
     private static final String[] FONT_COLUMNS = {"SELECTED_FONT", "UNSELECTED_FONT"};
+    /** Where Vision keeps a component's design size (FPMILayout._getPrefSize reads it). */
+    private static final String PREF_SIZE = "vision.prefsize2d";
+    /** Pixels a shortened side strip keeps under its last tab (Vision shows arrows once the tabs reach its height). */
+    private static final int HUG_SPARE = 3;
+    /** Set while everything is put back (module removed): side strips take the restore path too. */
+    private static boolean restoring;
     /** A tab without a font of its own uses this (TabAttribute's default, "font(Dialog,PLAIN,12)"). */
     private static final Font DEFAULT_TAB_FONT = new Font("Dialog", Font.PLAIN, 12);
     /** Vision's text form of a font, as tab data may hold it: font(Dialog,bold,11). */
@@ -148,8 +154,11 @@ final class InnerParts {
         double scale = 1;
         int width = -1;           // the strip width the labels were fitted to
         int height = -1;          // and its height (side tabs are fitted to it)
+        final java.awt.geom.Point2D design;  // the strip's design size (Vision's vision.prefsize2d), while hug() shortens it
 
         TabState(PMITabStrip t) {
+            Object p = t.getClientProperty(PREF_SIZE);
+            design = p instanceof java.awt.geom.Point2D ? (java.awt.geom.Point2D) ((java.awt.geom.Point2D) p).clone() : null;
             original = t.getTabData();
             padding = t.getTextPadding();
             space = t.getInterTabSpace();
@@ -253,12 +262,13 @@ final class InnerParts {
     private static void tab(PMITabStrip t, double s) {
         TabState st = tabs.get(t);
         if (st != null && st.applied != null && t.getTabData() != st.applied) {
+            unhug(t, st);
             tabs.remove(t);  // The project changed the tabs: start again from those.
             st = null;
         }
         boolean side = t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT;
         if (s == 1) {
-            if (side && Settings.on(Settings.Fix.PARTS)) {
+            if (side && Settings.on(Settings.Fix.PARTS) && !restoring) {
                 // Side tabs that don't fit their strip at full size: Vision covers the last ones with scroll arrows
                 // (a menu of 12 tabs 66 px tall in an 815 px strip; built in Ignition 7.9, whose font was a little
                 // shorter). The padding gives way so every tab shows; the fonts stay.
@@ -278,9 +288,11 @@ final class InnerParts {
                 if (t.getInterTabSpace() != st.space) {
                     t.setInterTabSpace(st.space);
                 }
-                int pad = settle(t, sidePadding(t, st, st.original, st.padding, st.space), st.padding);
+                int room = fullHeight(t, st);
+                int pad = settle(t, sidePadding(t, st, st.original, st.padding, st.space), st.padding, room);
                 if (pad < st.padding) {
                     st.applied = t.getTabData();
+                    hug(t, st, room);
                     return;
                 }
             }
@@ -289,6 +301,7 @@ final class InnerParts {
                 t.setTabData(st.original);
                 t.setTextPadding(st.padding);
                 t.setInterTabSpace(st.space);
+                unhug(t, st);
             }
             return;
         }
@@ -340,7 +353,9 @@ final class InnerParts {
         int space = Math.max(0, (int) Math.round(st.space * s));
         t.setInterTabSpace(space);
         if (t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT) {
-            settle(t, sidePadding(t, st, scaled, pad, space), pad);
+            int room = fullHeight(t, st);
+            settle(t, sidePadding(t, st, scaled, pad, space), pad, room);
+            hug(t, st, room);
         } else {
             t.setTextPadding(pad);
         }
@@ -351,23 +366,23 @@ final class InnerParts {
      * starting from the estimate: Vision's own layout decides (its tab holder asking less height than the strip has),
      * so whole-pixel rounding in the estimate neither brings the arrows back nor leaves padding unused.
      */
-    private static int settle(PMITabStrip t, int pad, int max) {
+    private static int settle(PMITabStrip t, int pad, int max, int room) {
         pad = Math.max(2, Math.min(pad, max));
         if (t.getTextPadding() != pad) {
             t.setTextPadding(pad);
         }
-        Boolean covered = arrows(t);
+        Boolean covered = arrows(t, room);
         if (covered == null) {
             return pad;
         }
         while (covered && pad > 2) {
             pad--;
             t.setTextPadding(pad);
-            covered = arrows(t);
+            covered = arrows(t, room);
         }
         while (!covered && pad < max) {
             t.setTextPadding(pad + 1);
-            if (Boolean.TRUE.equals(arrows(t))) {
+            if (Boolean.TRUE.equals(arrows(t, room))) {
                 t.setTextPadding(pad);
                 break;
             }
@@ -380,15 +395,83 @@ final class InnerParts {
      * Whether Vision covers a side strip's last tabs with scroll arrows at its current settings: its tab holder asks at
      * least the strip's inner height (VerticalTabStripLayoutManager). Null when the strip has no tab holder.
      */
-    private static Boolean arrows(PMITabStrip t) {
+    private static Boolean arrows(PMITabStrip t, int room) {
+        TabHolderPanel holder = holder(t);
+        if (holder == null) {
+            return null;
+        }
+        holder.invalidate();
+        java.awt.Insets in = t.getInsets();
+        return holder.getPreferredSize().height >= room - in.top - in.bottom;
+    }
+
+    private static TabHolderPanel holder(PMITabStrip t) {
         for (java.awt.Component k : t.getComponents()) {
             if (k instanceof TabHolderPanel) {
-                k.invalidate();
-                java.awt.Insets in = t.getInsets();
-                return k.getPreferredSize().height >= t.getHeight() - in.top - in.bottom;
+                return (TabHolderPanel) k;
             }
         }
         return null;
+    }
+
+    /** The strip's height at its own design size (hug() may have shortened it): its height now scaled back up. */
+    private static int fullHeight(PMITabStrip t, TabState st) {
+        Object now = t.getClientProperty(PREF_SIZE);
+        if (st.design == null || !(now instanceof java.awt.geom.Point2D) || ((java.awt.geom.Point2D) now).getY() <= 0) {
+            return t.getHeight();
+        }
+        return (int) Math.floor(t.getHeight() * st.design.getY() / ((java.awt.geom.Point2D) now).getY());
+    }
+
+    /**
+     * Ends a side strip a few pixels under its last tab, as the menu was drawn at design size. Tabs are whole pixels
+     * tall, so once the padding has gone as far as it can, up to a pixel per tab is left over (26 px under a menu of
+     * 33 tabs): Vision would draw it as an empty band of tab background, where the design shows the window below.
+     * The strip's design height (vision.prefsize2d) is set to what the tabs need, so Vision lays it out that tall.
+     */
+    private static void hug(PMITabStrip t, TabState st, int room) {
+        TabHolderPanel holder = holder(t);
+        Object now = t.getClientProperty(PREF_SIZE);
+        if (holder == null || st.design == null || !(now instanceof java.awt.geom.Point2D) || t.getHeight() <= 0) {
+            return;
+        }
+        double cur = ((java.awt.geom.Point2D) now).getY();
+        java.awt.Insets in = t.getInsets();
+        holder.invalidate();
+        int need = holder.getPreferredSize().height + in.top + in.bottom + HUG_SPARE;
+        if (need < room && room - need > holder.getComponentCount()) {
+            // More than a pixel per tab to spare: the menu was built with empty space under its tabs (a few tabs in a
+            // tall strip), not filled by them. It keeps that space, as designed.
+            unhug(t, st);
+            return;
+        }
+        double target = need >= room ? st.design.getY() : Math.min(st.design.getY(), Math.ceil(need * cur / t.getHeight() * 100) / 100);
+        // A pixel either way is left alone while no arrows show: whole-pixel layout otherwise flipped a strip between
+        // two heights on successive passes.
+        if (Math.abs(target - cur) * t.getHeight() / cur < 2 && !Boolean.TRUE.equals(arrows(t, t.getHeight()))) {
+            return;
+        }
+        if (Math.abs(target - cur) > 0.25) {
+            Debug.log("side strip %s: %d px of %d used, design height %.1f -> %.1f", t.getName(), need, room, cur, target);
+            t.putClientProperty(PREF_SIZE, new java.awt.geom.Point2D.Double(st.design.getX(), target));
+            t.invalidate();
+            if (t.getParent() != null) {
+                t.getParent().revalidate();
+            }
+        }
+    }
+
+    /** Gives a side strip its own design height back. */
+    private static void unhug(PMITabStrip t, TabState st) {
+        Object now = t.getClientProperty(PREF_SIZE);
+        if (st.design != null && now instanceof java.awt.geom.Point2D
+                && Math.abs(((java.awt.geom.Point2D) now).getY() - st.design.getY()) > 0.01) {
+            t.putClientProperty(PREF_SIZE, st.design.clone());
+            t.invalidate();
+            if (t.getParent() != null) {
+                t.getParent().revalidate();
+            }
+        }
     }
 
     /**
@@ -1226,8 +1309,13 @@ final class InnerParts {
     }
 
     static void restoreAll() {
-        for (PMITabStrip t : new ArrayList<>(tabs.keySet())) {
-            tab(t, 1);
+        restoring = true;
+        try {
+            for (PMITabStrip t : new ArrayList<>(tabs.keySet())) {
+                tab(t, 1);
+            }
+        } finally {
+            restoring = false;
         }
         for (AlarmStatusTable t : new ArrayList<>(tables.keySet())) {
             table(t, 1);
