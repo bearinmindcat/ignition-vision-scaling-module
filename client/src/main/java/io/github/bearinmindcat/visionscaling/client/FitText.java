@@ -2,6 +2,7 @@ package io.github.bearinmindcat.visionscaling.client;
 
 import com.inductiveautomation.factorypmi.application.FPMIWindow;
 import com.inductiveautomation.factorypmi.application.VisionDesktop;
+import com.inductiveautomation.factorypmi.application.components.template.TemplateHolder;
 import com.inductiveautomation.factorypmi.application.components.util.FPMILayout;
 import com.inductiveautomation.factorypmi.application.components.util.FPMI_LC;
 import java.awt.AWTEvent;
@@ -90,6 +91,8 @@ public final class FitText {
     /** Per component: Vision's own font ratios, the border it had, and the last state fitted. */
     private static final Map<JComponent, State> states = new WeakHashMap<>();
     private static final Set<JComponent> pending = Collections.newSetFromMap(new WeakHashMap<>());
+    /** Template instances whose frame has scaled insets while they are small, with the border they had. */
+    private static final Map<JComponent, Border> holderFrames = new WeakHashMap<>();
     private static boolean scheduled;
     private static boolean applying;
 
@@ -222,6 +225,10 @@ public final class FitText {
             InnerParts.fit(c);
             return;
         }
+        if (c instanceof TemplateHolder) {
+            holderFrame(c);
+            return;
+        }
         // A spinner is a value box with arrows: its number sits in an inner text field.
         boolean field = c instanceof JTextField || c instanceof JSpinner;
         if (!field && !(c instanceof JLabel) && !(c instanceof AbstractButton)) {
@@ -313,6 +320,53 @@ public final class FitText {
         }
     }
 
+    /**
+     * A template instance framed by Ignition's FieldBorder (the look and feel's text-field frame) or plain padding
+     * keeps that frame's pixels while it shrinks, and the template inside gets only what is left: a 22 px Comms
+     * instance left its value box 14 px, and Vision cut the digits. While the instance is shrunk the frame keeps its
+     * look with insets scaled with it; at design size it gets its own back. Borders that draw lines (line, bevel,
+     * titled) are left as they are: their insets are their drawing.
+     */
+    private static void holderFrame(JComponent c) {
+        Border saved = holderFrames.get(c);
+        Border now = c.getBorder();
+        if (saved != null && now != saved && !(now instanceof ScaledBorder)) {
+            saved = null;  // The project set another border (a binding): start over with that one.
+            holderFrames.remove(c);
+        }
+        Border own = saved != null ? saved : now;
+        double sx = 1;
+        double sy = 1;
+        Rectangle2D design = FPMILayout.getPreferredBounds(c);
+        if (design != null && design.getWidth() > 0 && design.getHeight() > 0) {
+            Rectangle2D b = FPMILayout.getBounds(c);
+            sx = (b != null && b.getWidth() > 0 ? b.getWidth() : c.getWidth()) / design.getWidth();
+            sy = (b != null && b.getHeight() > 0 ? b.getHeight() : c.getHeight()) / design.getHeight();
+        }
+        boolean on = Settings.on(Settings.Fix.FIELDS) && SwingUtilities.getAncestorOfClass(FPMIWindow.class, c) != null;
+        boolean padding = own != null && (own.getClass().getName().endsWith(".FieldBorder") || own.getClass() == EmptyBorder.class);
+        if (!on || !padding || Math.min(sx, sy) >= SHRUNK) {
+            if (saved != null) {
+                holderFrames.remove(c);
+                if (now != saved) {
+                    c.setBorder(saved);
+                }
+            }
+            return;
+        }
+        Insets oi = own.getBorderInsets(c);
+        if (oi == null || oi.top + oi.left + oi.bottom + oi.right == 0) {
+            return;
+        }
+        Insets si = new Insets(Math.max(1, (int) Math.round(oi.top * Math.min(1, sy))), Math.max(1, (int) Math.round(oi.left * Math.min(1, sx))),
+                Math.max(1, (int) Math.round(oi.bottom * Math.min(1, sy))), Math.max(1, (int) Math.round(oi.right * Math.min(1, sx))));
+        holderFrames.put(c, own);
+        if (!(now instanceof ScaledBorder && ((ScaledBorder) now).insets.equals(si))) {
+            Debug.log("template frame %s insets %s -> %s", c.getName(), oi, si);
+            c.setBorder(new ScaledBorder(own, si));
+        }
+    }
+
     private static void shrink(JComponent c, FPMI_LC lc, State state, boolean field, boolean textFit, String text, int w, int h,
                                double bw, double bh, double designHeight) {
         JComponent host = host(c);
@@ -331,6 +385,17 @@ public final class FitText {
                 state.border = host.getBorder();
             }
             int pad = (int) Math.round(3 * (bh / designHeight));
+            if (host == c && textFit) {
+                // The padding goes before the number: a box whose digits the design lets fill it (the Comms screen's
+                // percent boxes, 14 px tall inside a frame that keeps its pixels) gives up its padding before its
+                // number is drawn smaller than Vision's own size for it.
+                float vision = (float) Math.max(MIN_FONT, Math.min(state.ratioX * bw, state.ratioY * bh));
+                Font at = c.getFont().deriveFont(vision);
+                while (pad > 0 && !fits(c, at, text, (int) Math.floor((h - 2 * (1 + pad)) * Math.max(1, state.tolerance)),
+                        w - 2 * (pad + 2) - iconWidth(c))) {
+                    pad--;
+                }
+            }
             if (host == c) {
                 Border ours = new CompoundBorder(new LineBorder(LINE, 1), new EmptyBorder(pad, pad + 1, pad, pad + 1));
                 if (!(c.getBorder() instanceof CompoundBorder && ((CompoundBorder) c.getBorder()).getInsideBorder() instanceof EmptyBorder
@@ -880,7 +945,8 @@ public final class FitText {
                 if (st != null) {
                     st.key = null;
                 }
-                if (c instanceof JTextField || c instanceof JSpinner || c instanceof JLabel || c instanceof AbstractButton || InnerParts.handles(c)) {
+                if (c instanceof JTextField || c instanceof JSpinner || c instanceof JLabel || c instanceof AbstractButton || c instanceof TemplateHolder
+                        || InnerParts.handles(c)) {
                     queue(c);
                 }
             });
@@ -902,6 +968,10 @@ public final class FitText {
                 c.revalidate();
             }
             states.clear();
+            for (Map.Entry<JComponent, Border> e : new ArrayList<>(holderFrames.entrySet())) {
+                e.getKey().setBorder(e.getValue());
+            }
+            holderFrames.clear();
             MinimumSize.restoreAll();
             ClientScale.restoreAll();
             InnerParts.restoreAll();
