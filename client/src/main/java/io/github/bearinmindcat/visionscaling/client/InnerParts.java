@@ -11,6 +11,7 @@ import com.inductiveautomation.factorypmi.application.components.PMINStateButton
 import com.inductiveautomation.factorypmi.application.components.PMITable;
 import com.inductiveautomation.factorypmi.application.components.VisionAdvancedTable;
 import com.inductiveautomation.factorypmi.application.components.tabstrip.PMITabStrip;
+import com.inductiveautomation.factorypmi.application.components.tabstrip.TabHolderPanel;
 import com.inductiveautomation.factorypmi.application.components.util.FPMILayout;
 import com.inductiveautomation.factorypmi.application.components.util.FPMI_LC;
 import com.inductiveautomation.ignition.common.BasicDataset;
@@ -274,14 +275,11 @@ final class InnerParts {
                 }
                 st.width = t.getWidth();
                 st.height = t.getHeight();
-                int pad = sidePadding(t, st, st.original, st.padding, st.space);
+                if (t.getInterTabSpace() != st.space) {
+                    t.setInterTabSpace(st.space);
+                }
+                int pad = settle(t, sidePadding(t, st, st.original, st.padding, st.space), st.padding);
                 if (pad < st.padding) {
-                    if (t.getTextPadding() != pad) {
-                        t.setTextPadding(pad);
-                    }
-                    if (t.getInterTabSpace() != st.space) {
-                        t.setInterTabSpace(st.space);
-                    }
                     st.applied = t.getTabData();
                     return;
                 }
@@ -340,11 +338,57 @@ final class InnerParts {
         st.applied = t.getTabData();
         int pad = Math.max(2, (int) Math.round(st.padding * s));
         int space = Math.max(0, (int) Math.round(st.space * s));
-        if (t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT) {
-            pad = sidePadding(t, st, scaled, pad, space);
-        }
-        t.setTextPadding(pad);
         t.setInterTabSpace(space);
+        if (t.getOrientation() == PMITabStrip.ORIENTATION_LEFT || t.getOrientation() == PMITabStrip.ORIENTATION_RIGHT) {
+            settle(t, sidePadding(t, st, scaled, pad, space), pad);
+        } else {
+            t.setTextPadding(pad);
+        }
+    }
+
+    /**
+     * Sets a side strip's text padding to the most, up to max, at which Vision lays its tabs out without scroll arrows,
+     * starting from the estimate: Vision's own layout decides (its tab holder asking less height than the strip has),
+     * so whole-pixel rounding in the estimate neither brings the arrows back nor leaves padding unused.
+     */
+    private static int settle(PMITabStrip t, int pad, int max) {
+        pad = Math.max(2, Math.min(pad, max));
+        if (t.getTextPadding() != pad) {
+            t.setTextPadding(pad);
+        }
+        Boolean covered = arrows(t);
+        if (covered == null) {
+            return pad;
+        }
+        while (covered && pad > 2) {
+            pad--;
+            t.setTextPadding(pad);
+            covered = arrows(t);
+        }
+        while (!covered && pad < max) {
+            t.setTextPadding(pad + 1);
+            if (Boolean.TRUE.equals(arrows(t))) {
+                t.setTextPadding(pad);
+                break;
+            }
+            pad++;
+        }
+        return pad;
+    }
+
+    /**
+     * Whether Vision covers a side strip's last tabs with scroll arrows at its current settings: its tab holder asks at
+     * least the strip's inner height (VerticalTabStripLayoutManager). Null when the strip has no tab holder.
+     */
+    private static Boolean arrows(PMITabStrip t) {
+        for (java.awt.Component k : t.getComponents()) {
+            if (k instanceof TabHolderPanel) {
+                k.invalidate();
+                java.awt.Insets in = t.getInsets();
+                return k.getPreferredSize().height >= t.getHeight() - in.top - in.bottom;
+            }
+        }
+        return null;
     }
 
     /**
@@ -355,25 +399,44 @@ final class InnerParts {
      */
     private static int sidePadding(PMITabStrip t, TabState st, Dataset scaled, int pad, int space) {
         int n = 0;
-        int text = 0;
+        int widest = 0;  // the tallest tab's text (size mode 0: every tab gets it)
+        int sum = 0;     // all tabs' own text heights (size mode 1)
         int hidden = scaled.getColumnNames().indexOf("HIDDEN");
-        for (int row = 0; row < scaled.getRowCount(); row++) {
-            if (hidden >= 0 && Boolean.TRUE.equals(scaled.getValueAt(row, hidden))) {
-                continue;
-            }
-            n++;
-            for (String name : FONT_COLUMNS) {
-                int col = scaled.getColumnNames().indexOf(name);
-                if (col < 0) {
+        // Measured as Vision does (TabComponent.getStringHeight): the line's string bounds height at the tab's selected
+        // and unselected fonts, with the strip's graphics, cut to whole pixels. FontMetrics.getHeight() rounds the
+        // ascent and descent up and came out 1 to 2 px taller per tab, so a menu of 31 tabs got ~50 px less padding than
+        // it needed and an empty band under its last tab.
+        java.awt.Graphics g = t.getGraphics();
+        try {
+            for (int row = 0; row < scaled.getRowCount(); row++) {
+                if (hidden >= 0 && Boolean.TRUE.equals(scaled.getValueAt(row, hidden))) {
                     continue;
                 }
-                text = Math.max(text, t.getFontMetrics(tabFont(scaled.getValueAt(row, col))).getHeight());
+                n++;
+                double h = 0;
+                for (String name : FONT_COLUMNS) {
+                    int col = scaled.getColumnNames().indexOf(name);
+                    if (col < 0) {
+                        continue;
+                    }
+                    Font f = tabFont(scaled.getValueAt(row, col));
+                    java.awt.FontMetrics fm = t.getFontMetrics(f);
+                    h = Math.max(h, g != null ? fm.getStringBounds("X", g).getHeight()
+                            : f.getStringBounds("X", fm.getFontRenderContext()).getHeight());
+                }
+                widest = Math.max(widest, (int) h);
+                sum += (int) h;
+            }
+        } finally {
+            if (g != null) {
+                g.dispose();
             }
         }
         if (n == 0 || t.getHeight() <= 0) {
             return pad;
         }
-        while (pad > 2 && 5 + space * (n - 1) + n * (text + pad) >= t.getHeight()) {
+        int text = t.getSizeMode() == 1 ? sum : n * widest;
+        while (pad > 2 && 5 + space * (n - 1) + text + n * pad >= t.getHeight()) {
             pad--;
         }
         Debug.log("side tabs %d: text %d pad %d of %d, strip %d", n, text, pad, st.padding, t.getHeight());
