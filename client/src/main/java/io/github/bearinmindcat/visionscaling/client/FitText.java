@@ -163,6 +163,11 @@ public final class FitText {
         Settings.addListener(ON_CHANGE);
         SwingUtilities.invokeLater(() -> {
             try {
+                LafText.apply(Settings.on(Settings.Fix.ENABLED));
+            } catch (Throwable t) {
+                LOG.debug("Could not set the look and feel's text scaling", t);
+            }
+            try {
                 MinimumSize.scanAll();
             } catch (Throwable t) {
                 LOG.debug("Could not lower the minimum size", t);
@@ -938,6 +943,11 @@ public final class FitText {
         if (listener == null) {
             return;
         }
+        try {
+            LafText.apply(Settings.on(Settings.Fix.ENABLED));
+        } catch (Throwable t) {
+            LOG.debug("Could not set the look and feel's text scaling", t);
+        }
         MinimumSize.scanAll();
         for (Frame f : Frame.getFrames()) {
             ClientScale.walk(f, c -> {
@@ -975,6 +985,11 @@ public final class FitText {
             MinimumSize.restoreAll();
             ClientScale.restoreAll();
             InnerParts.restoreAll();
+            try {
+                LafText.apply(false);
+            } catch (Throwable t) {
+                LOG.debug("Could not give the look and feel's text scaling back", t);
+            }
         } finally {
             applying = false;
         }
