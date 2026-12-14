@@ -280,7 +280,7 @@ final class InnerParts {
                     tabs.put(t, st);
                 }
                 if (st.scale != 1) {
-                    t.setTabData(st.original);
+                    setTabData(t, st.original);
                     st.scale = 1;
                 }
                 st.width = t.getWidth();
@@ -298,9 +298,16 @@ final class InnerParts {
             }
             if (st != null) {
                 tabs.remove(t);
-                t.setTabData(st.original);
-                t.setTextPadding(st.padding);
-                t.setInterTabSpace(st.space);
+                // Only what was changed goes back: a menu that fits at its own size was never changed.
+                if (st.scale != 1) {
+                    setTabData(t, st.original);
+                }
+                if (t.getTextPadding() != st.padding) {
+                    t.setTextPadding(st.padding);
+                }
+                if (t.getInterTabSpace() != st.space) {
+                    t.setInterTabSpace(st.space);
+                }
                 unhug(t, st);
             }
             return;
@@ -347,7 +354,7 @@ final class InnerParts {
             }
         }
         st.scale = s;
-        t.setTabData(scaled);
+        setTabData(t, scaled);
         st.applied = t.getTabData();
         int pad = Math.max(2, (int) Math.round(st.padding * s));
         int space = Math.max(0, (int) Math.round(st.space * s));
@@ -358,6 +365,28 @@ final class InnerParts {
             hug(t, st, room);
         } else {
             t.setTextPadding(pad);
+        }
+    }
+
+    /**
+     * Gives a tab strip new tab data without navigating. Vision's setTabData clears the selected tab and selects it
+     * again, and a strip in "swap to window" mode swaps the main screen to the selected tab's window whenever its
+     * selection is set (NavUtilities.swapTo, which does nothing only when that window is already the main screen). So
+     * every time the tabs were refitted, each side menu put its own last tab back: the client started on the screen
+     * a menu was saved with instead of the project's startup window, and a screen opened by a button (a trend) closed
+     * again at once. Navigation is off while the data is set; the selection itself stays as it was.
+     */
+    private static void setTabData(PMITabStrip t, Dataset data) {
+        int nav = t.getNavigationMode();
+        if (nav != PMITabStrip.NAVMODE_DISABLED) {
+            t.setNavigationMode(PMITabStrip.NAVMODE_DISABLED);
+        }
+        try {
+            t.setTabData(data);
+        } finally {
+            if (nav != PMITabStrip.NAVMODE_DISABLED) {
+                t.setNavigationMode(nav);
+            }
         }
     }
 

@@ -93,14 +93,34 @@ final class ClientScale {
     private ClientScale() {
     }
 
+    /**
+     * What the client shows of its desktop, counting the room Vision's scroll bars take when they show. Vision grows
+     * the desktop (and shows scroll bars) around a popup that runs past its edge; measured without that room, a popup
+     * a pixel too tall made the title bar narrower, which moved the free area, which resized the popup, which took
+     * the scroll bar away again: the client flipped between two layouts ten times a second while the popup was open.
+     */
+    static Dimension visibleSize(VisionDesktop desktop) {
+        JScrollPane sp = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, desktop);
+        if (sp == null) {
+            return desktop.getSize();
+        }
+        Dimension d = sp.getViewport().getExtentSize();
+        if (sp.getVerticalScrollBar() != null && sp.getVerticalScrollBar().isVisible()) {
+            d.width += sp.getVerticalScrollBar().getWidth();
+        }
+        if (sp.getHorizontalScrollBar() != null && sp.getHorizontalScrollBar().isVisible()) {
+            d.height += sp.getHorizontalScrollBar().getHeight();
+        }
+        return d;
+    }
+
     /** The client's size as a fraction of its full-screen size (at most 1). */
     static double scaleOf(VisionDesktop desktop) {
         Window w = SwingUtilities.getWindowAncestor(desktop);
         if (w == null || !w.isShowing()) {
             return 1;
         }
-        JScrollPane sp = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, desktop);
-        Dimension visible = sp != null ? sp.getViewport().getExtentSize() : desktop.getSize();
+        Dimension visible = visibleSize(desktop);
         if (visible.width <= 0 || visible.height <= 0) {
             return 1;
         }
@@ -260,8 +280,7 @@ final class ClientScale {
     static double squeeze(VisionDesktop desktop, FPMIWindow win) {
         int pos = win.getDockPosition();
         Point2D d = designOf(win);
-        JScrollPane sp = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, desktop);
-        Dimension visible = sp != null ? sp.getViewport().getExtentSize() : desktop.getSize();
+        Dimension visible = visibleSize(desktop);
         if (pos == FPMIWindow.DOCK_FLOAT || d == null || visible.width <= 0 || visible.height <= 0) {
             return 1;
         }
@@ -309,7 +328,6 @@ final class ClientScale {
                 Debug.log("update: client scale %.3f (window %.3f, docks %.3f)", s, screen, dockSqueeze(desktop));
             }
             Settings.Position position = Settings.position();
-            Rectangle area = freeArea(desktop);
             boolean changed = false;
             for (JInternalFrame f : desktop.getAllFrames()) {
                 if (!(f instanceof FPMIWindow)) {
@@ -335,7 +353,6 @@ final class ClientScale {
                 // content needs, not as far as its design size says.
                 changed |= contentDesign(win, anchoredFix && shrunk && win.getDockPosition() == FPMIWindow.DOCK_FLOAT);
                 changed |= position(win, moved ? position : Settings.Position.CENTER);
-                changed |= popup(win, area, popups);
                 if (win.getRootContainer() != null) {
                     walk(win.getRootContainer(), c -> {
                         if (InnerParts.handles(c)) {
@@ -344,10 +361,18 @@ final class ClientScale {
                     });
                 }
             }
-            if (changed) {
-                if (desktop.getDesktopManager() instanceof DockingDesktopManager) {
-                    ((DockingDesktopManager) desktop.getDesktopManager()).layoutDocks();
+            if (changed && desktop.getDesktopManager() instanceof DockingDesktopManager) {
+                ((DockingDesktopManager) desktop.getDesktopManager()).layoutDocks();
+            }
+            // Popups fit the area the docks leave once they have their new thickness (measured before, a popup was
+            // fitted to the old area and the next pass moved it again).
+            Rectangle area = freeArea(desktop);
+            for (JInternalFrame f : desktop.getAllFrames()) {
+                if (f instanceof FPMIWindow) {
+                    changed |= popup((FPMIWindow) f, area, popups);
                 }
+            }
+            if (changed) {
                 desktop.revalidate();
                 desktop.repaint();
             }
@@ -505,6 +530,9 @@ final class ClientScale {
         // desktop and the main window can be larger than the client window).
         JScrollPane sp = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, desktop);
         Rectangle view = sp != null ? sp.getViewport().getViewRect() : new Rectangle(desktop.getSize());
+        Dimension visible = visibleSize(desktop);   // with the room scroll bars take, so the area doesn't flip with them
+        view.width = visible.width;
+        view.height = visible.height;
         for (JInternalFrame f : desktop.getAllFrames()) {
             if (f instanceof FPMIWindow && f.isVisible() && ((FPMIWindow) f).getDockPosition() != FPMIWindow.DOCK_FLOAT) {
                 // Leave out the docked windows.
@@ -544,6 +572,14 @@ final class ClientScale {
         if (on && fit < 0.99) {
             Dimension target = new Dimension(Math.max(60, (int) Math.floor(own.width * fit)), Math.max(40, (int) Math.floor(own.height * fit)));
             if (target.equals(now)) {
+                return false;
+            }
+            int dw = target.width - now.width;
+            int dh = target.height - now.height;
+            if (applied != null && dw >= 0 && dh >= 0 && dw <= 2 && dh <= 2) {
+                // A pixel or two more room: rounding as the docks settle. It still shrinks when it has to (so it
+                // never runs past the edge), but it doesn't grow back for that, which flipped it to and fro.
+                keepInside(win, area);
                 return false;
             }
             boolean first = applied == null;
